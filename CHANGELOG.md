@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### What Changed
+
+- **server-sdk:** reject invalid `deduplicationPeriod` inputs (`empty` must be true; `seconds`/`nanos` must be non-negative integers) before the execute request is sent.
+
 ## 0.18.0
 Full Changelog: [v0.17.1...v0.18.0](https://github.com/fivenorth-io/loop-sdk/compare/v0.17.1...v0.18.0)
 
