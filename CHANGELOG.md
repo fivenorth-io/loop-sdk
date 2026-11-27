@@ -32,6 +32,7 @@ Full Changelog: [v0.18.1...v0.19.0](https://github.com/fivenorth-io/loop-sdk/com
 - **keys:** quantum-resistant (ML-DSA-65) wallet accounts. `provider.key_scheme` is `'ed25519'` or `'ml-dsa-65'`, told by the size of `provider.public_key`; the CIP-0103 account carries `keyScheme` when the wallet sends it. A message signature of an ML-DSA-65 account is a 3309-byte ML-DSA-65 signature: the [usage guide](https://docs.fivenorth.io/loop-sdk/usage/#sign-a-message) shows how to verify either kind.
 - **server-sdk:** `loop.init({ privateKey })` takes an ML-DSA-65 wallet key as the wallet exports it (`mldsa65:` and 64 hex characters) and signs with ML-DSA-65; `getSigner().getKeyScheme()` says which. Ed25519 keys work as before. `@noble/post-quantum` is bundled into the server build.
 - **server-sdk:** bundle `@fivenorth/loop-sdk/server` with Bun for Node ESM so relative imports in `dist/` include resolvable paths. `tsc` alone left extensionless specifiers that Node rejected (`ERR_MODULE_NOT_FOUND`).
+- **build:** exclude the local Bun.serve demo (`src/server.ts`) from `tsc` output so the published package no longer ships `dist/server.js` beside the real `@fivenorth/loop-sdk/server` entry.
 
 ## 0.18.1
 Full Changelog: [v0.18.0...v0.18.1](https://github.com/fivenorth-io/loop-sdk/compare/v0.18.0...v0.18.1)
