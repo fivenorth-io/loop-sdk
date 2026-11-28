@@ -9,20 +9,21 @@ you use.
 
 ## Get a key
 
-Sign into your wallet and use its authenticated API to manage your key:
+Create the key in the Loop wallet under Settings > Wallet > Read-only API key.
+The key is shown only once, so copy it into your service's secret configuration.
+The same card shows when the key expires and lets you replace or revoke it.
+
+A regular SDK key or a read-only key cannot create or revoke keys. The wallet
+calls these endpoints with your signed-in session:
 
 | Action | Request |
 | --- | --- |
+| Check whether a key exists | `GET /api/v1/profile/read-only-api-key` |
 | Create or replace a key | `POST /api/v1/profile/read-only-api-key` |
 | Revoke a key | `DELETE /api/v1/profile/read-only-api-key` |
 
-Use your wallet login access token for these requests. A regular SDK key or a
-read-only key cannot create or revoke keys. Key management is currently available
-through the API only.
-
-Creating a key returns `api_key`, `party_id`, and `expires_at`. Save the key when
-it is returned; you cannot retrieve it later. Keep it in your service's secret
-configuration.
+Creating a key returns `api_key`, `party_id`, and `expires_at`. You cannot
+retrieve the key later.
 
 ## Read balances and contracts
 
