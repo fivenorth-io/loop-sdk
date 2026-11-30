@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.17.1
+Full Changelog: [v0.17.0...v0.17.1](https://github.com/fivenorth-io/loop-sdk/compare/v0.17.0...v0.17.1)
+
+### What Changed
+
+- **server-sdk:** the deduplication period is now sent in the ledger format: `deduplicationPeriod` in `loop.executeTransaction(payload)` and `deduplication_period` in `provider.executeSubmission(...)`. Before, an execute that set a deduplication period was rejected with HTTP 400. A period already in the ledger format (`{ DeduplicationDuration: ... }` or `{ Empty: {} }`) is sent as it is, and a period whose `seconds` is not a finite number throws before the execute request is sent.
+- **server-sdk:** `signTransactionHash` throws unless the transaction hash decodes to 32 bytes, the size of a prepared transaction hash.
+- **session:** resetting the session also clears the stored user API key.
+
 ## 0.17.0
 
 ### What Changed
