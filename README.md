@@ -59,9 +59,10 @@ const contracts = await client.getActiveContracts({
 });
 ```
 
-A read-only key can access only its wallet's holdings and active contracts. Keys
-expire after 90 days and can be replaced or revoked independently of regular SDK
-credentials. See the [read-only guide](docs/read-only.md) for setup and key management.
+A read-only key can access only its wallet's holdings, active contracts, and
+ledger history. Keys expire after 90 days and can be replaced or revoked
+independently of regular SDK credentials. See the
+[read-only guide](docs/read-only.md) for setup and key management.
 
 The client is also exported from `@fivenorth/loop-sdk`.
 
@@ -70,7 +71,7 @@ The client is also exported from `@fivenorth/loop-sdk`.
 - [Overview and supported contracts](https://docs.fivenorth.io/loop-sdk/overview/)
 - [Usage guide](https://docs.fivenorth.io/loop-sdk/usage/): connecting, provider methods, submitting transactions
 - [CIP-103 provider](https://docs.fivenorth.io/loop-sdk/cip103/)
-- [Read-only reconciliation](docs/read-only.md): holdings and ACS without a signing key
+- [Read-only reconciliation](docs/read-only.md): holdings, ACS, and ledger history without a signing key
 - [Server API](https://docs.fivenorth.io/loop-sdk/server/): signing without a wallet popup
 - [Custom contracts](https://docs.fivenorth.io/loop-sdk/custom-contracts/): getting your own DAR reviewed and deployed
 - [API reference](https://docs.fivenorth.io/loop-sdk/api-reference/)

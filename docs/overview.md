@@ -23,7 +23,7 @@ application can fetch holdings, query DAML contracts, submit transactions, and s
 
 The SDK also includes a **server-side signing flow** for integrators who want to sign and submit transactions without a wallet popup. This server flow requires access to the user's private key.
 
-For reconciliation services, use [ReadOnlyLoopSDK](read-only.md) to read holdings and active contracts with a separate read-only API key. The service does not need a private key or wallet session.
+For reconciliation services, use [ReadOnlyLoopSDK](read-only.md) to read holdings, active contracts, and ledger history with a separate read-only API key. The service does not need a private key or wallet session.
 
 ## Supported contracts
 
@@ -59,7 +59,7 @@ The server SDK lets your backend sign and submit transactions programmatically. 
 - Initialize with `privateKey` + `partyId`
 - Authenticate, then prepare → sign → execute
 
-For signing without custody of the private key, use the normal wallet popup flow. For holdings and active-contract reads only, use the [read-only client](read-only.md).
+For signing without custody of the private key, use the normal wallet popup flow. If you only need to read holdings, active contracts, or ledger history, use the [read-only client](read-only.md).
 
 Example ideas:
 - List pending transfers

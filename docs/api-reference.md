@@ -30,9 +30,39 @@ Returns active contracts matching the supplied filter.
 nonempty filter is required. If both are supplied, `templateId` takes precedence.
 Consumers must inspect/narrow the returned contract structures.
 
+### `getLatestPrunedOffsets(): Promise<{ participantPrunedUpToInclusive, allDivulgedContractsPrunedUpToInclusive }>`
+
+Available since 0.18.0. Returns the latest pruned ledger offsets as numbers.
+Updates at or before `participantPrunedUpToInclusive` can no longer be read.
+
+### `getLedgerEnd(): Promise<{ offset }>`
+
+Available since 0.18.0. Returns the current ledger end offset as a number.
+
+### `getUpdatesPage(request): Promise<{ updates, nextPageToken?, lowestPageOffsetExclusive?, highestPageOffsetInclusive? }>`
+
+Available since 0.18.0. Returns one page of the wallet's ledger updates.
+`request` accepts `partyId: string`, `endOffsetInclusive: number`,
+`beginOffsetExclusive?: number`, `pageSize?: number`,
+`transactionShape?: 'ledger-effects' | 'acs-delta'`, `descendingOrder?: boolean`,
+and `pageToken?: string | null`. `partyId` is required and must be the key's own wallet
+party. `endOffsetInclusive` is required; without it there is no last page. Leave
+`beginOffsetExclusive` out to start at the oldest update the node keeps; `0` or an
+offset before `participantPrunedUpToInclusive` is refused. `transactionShape` defaults
+to `'ledger-effects'`, which carries every event of a transaction, exercises included;
+`'acs-delta'` carries only the contracts the transaction created or archived.
+`pageSize` defaults to the largest allowed page: 500 for `'ledger-effects'` and 2000
+for `'acs-delta'`.
+To get the next page, pass `nextPageToken` as `pageToken` with the same other fields,
+including `pageSize`. `nextPageToken` is null or missing on the last page. The page
+covers offsets after `lowestPageOffsetExclusive` up to `highestPageOffsetInclusive`.
+`updates` is an array; consumers must inspect/narrow the returned update structures.
+
 The client has no signing, submission, connection, or key-management methods.
 Unsuccessful HTTP responses throw `Error("Loop read failed (<status>)")`.
-Missing filters and credentials without the required prefix throw synchronously.
+Missing filters, a missing `partyId` or `endOffsetInclusive`, an offset that is not a
+non-negative integer, an invalid `pageSize` or `transactionShape`, and credentials
+without the required prefix throw synchronously.
 There is no built-in timeout, retry, or automatic credential renewal.
 
 ---

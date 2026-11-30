@@ -1,7 +1,8 @@
 # Read-only API keys
 
-Use `ReadOnlyLoopSDK` to read wallet balances and active contracts with a read-only
-API key. No signing key, wallet popup, or `connect()` call is needed.
+Use `ReadOnlyLoopSDK` to read wallet balances, active contracts, and ledger
+history with a read-only API key. No signing key, wallet popup, or `connect()`
+call is needed.
 
 Available from SDK 0.17.0. Read-only keys must be enabled for the Loop environment
 you use.
@@ -46,8 +47,56 @@ The client is also exported from `@fivenorth/loop-sdk`. You can supply `apiUrl`
 to use a custom API address. Active-contract queries require a `templateId` or
 `interfaceId`. See the [API reference](api-reference.md#readonlyloopsdk).
 
-The key can read only its wallet's holdings and active contracts. It cannot sign
-messages, submit transactions, or access another wallet.
+The key can read only its wallet's holdings, active contracts, and ledger history.
+It cannot sign messages, submit transactions, or access another wallet.
+
+## Read ledger history
+
+Available from SDK 0.18.0.
+
+Pass your wallet's party ID as `partyId`; the wallet shows it under Receive as Your
+Party ID. Call `getLatestPrunedOffsets()` first and start after
+`participantPrunedUpToInclusive`. Earlier updates have been pruned, and requests
+that start before that offset are refused. Use `getLedgerEnd()` for the required
+end offset, then request pages until `nextPageToken` is null or missing.
+
+```ts
+const partyId = process.env.LOOP_PARTY_ID;
+if (!partyId) throw new Error('LOOP_PARTY_ID is required');
+
+const { participantPrunedUpToInclusive } = await client.getLatestPrunedOffsets();
+const { offset } = await client.getLedgerEnd();
+const updates: unknown[] = [];
+let pageToken: string | null = null;
+
+do {
+  const page = await client.getUpdatesPage({
+    partyId,
+    beginOffsetExclusive: participantPrunedUpToInclusive,
+    endOffsetInclusive: offset,
+    pageToken,
+  });
+  updates.push(...page.updates);
+  pageToken = page.nextPageToken ?? null;
+  if (pageToken) await new Promise((resolve) => setTimeout(resolve, 3000));
+} while (pageToken);
+```
+
+Send the same party, offsets, `pageSize`, `transactionShape`, and `descendingOrder`
+with each `pageToken`. A page over 8 MiB fails with `400`. Ask again without
+`pageToken` and with a smaller `pageSize`, starting after the previous page's
+`highestPageOffsetInclusive` (or at the original start). In descending order, end
+at the previous page's `lowestPageOffsetExclusive` instead.
+
+A later run can start after the end offset it used last time. Ledger requests are
+limited to three in a row, then one every three seconds. For a long history, store
+each page as it arrives instead of keeping every update in memory.
+
+On mainnet, Loop's participant node keeps about the last 30 days of updates. Older
+updates cannot be read, and there is no backfill.
+
+Keys created before ledger history was added get `403` from these methods. Create a
+new key to read ledger history.
 
 ## Replace or revoke a key
 
@@ -66,8 +115,9 @@ Failed API requests throw `Error("Loop read failed (<status>)")`.
 
 | Status | What to do |
 | --- | --- |
+| `400` | Check for a start before the pruned offset, another party's ID, or a page over 8 MiB. Ledger errors also come back as `400`, so retry later when the request is right. |
 | `401` | Check whether the key expired, was replaced, or was revoked. |
-| `403` | Check that you are requesting an allowed read operation. |
+| `403` | Check that you are requesting an allowed read operation. For ledger history, create a new key. |
 | `429` | Slow down requests and retry later. |
 | `5xx` | Retry later or contact support if the problem continues. |
 
