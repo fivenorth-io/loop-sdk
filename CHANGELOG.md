@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.18.0
+Full Changelog: [v0.17.1...v0.18.0](https://github.com/fivenorth-io/loop-sdk/compare/v0.17.1...v0.18.0)
+
+### What Changed
+
+- **read-only:** `ReadOnlyLoopSDK` can page the wallet's ledger history with `getLatestPrunedOffsets()`, `getLedgerEnd()` and `getUpdatesPage(...)`. `getUpdatesPage` needs the wallet's party ID and an end offset, and it checks the page size and offsets before sending. Keys created before ledger history was added get HTTP 403 from these methods. Create a new key to read ledger history. The [read-only guide](https://docs.fivenorth.io/loop-sdk/read-only/#read-ledger-history) has a paging example.
+
 ## 0.17.1
 Full Changelog: [v0.17.0...v0.17.1](https://github.com/fivenorth-io/loop-sdk/compare/v0.17.0...v0.17.1)
 
