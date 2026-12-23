@@ -18,6 +18,7 @@ import type {
     ExecuteSubmissionResponse,
 } from './types';
 import { PaymentRequiredError, UnauthorizedError } from './errors';
+import { toKeyScheme } from './types';
 import { SessionInfo } from './session';
 import { generateRequestId, toLedgerDeduplicationPeriod } from './provider';
 import type { Cip103LedgerApiRequest, Cip103LedgerApiResult } from './cip103/types';
@@ -275,6 +276,7 @@ export class Connection {
             party_id: data?.party_id,
             auth_token: authToken,
             public_key: data?.public_key,
+            key_scheme: toKeyScheme(data?.key_scheme),
             email,
             cip103: data?.cip103,
             has_preapproval: data?.has_preapproval,

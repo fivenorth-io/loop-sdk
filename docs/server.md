@@ -43,7 +43,7 @@ loop.init({
 
 | Field | Description |
 |-------|-------------|
-| `privateKey` | Private key in hex format (exported from Loop wallet UI) |
+| `privateKey` | The wallet key as the Loop wallet UI exports it: an Ed25519 private key in hex, or for a quantum-resistant account `mldsa65:` and 64 hex characters (ML-DSA-65, which needs Node.js 20.19 or later) |
 | `partyId` | Your party ID |
 | `network` | `local`, `devnet`, or `mainnet` |
 

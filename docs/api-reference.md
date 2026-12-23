@@ -153,6 +153,7 @@ When the user approves, the SDK returns a Provider instance.
 |----------|------|-------------|
 | `party_id` | `string` | The user's Canton party ID |
 | `public_key` | `string` | Public key of the wallet |
+| `key_scheme` | `'ed25519' \| 'ml-dsa-65' \| undefined` | How the public key signs: Ed25519, or ML-DSA-65 for a quantum-resistant account; undefined for a public key of neither size |
 | `email` | `string` | User email |
 
 ---
@@ -314,7 +315,7 @@ Prepares, signs, and executes the pending network fee payment for the specified 
 
 #### `provider.signMessage(message: string): Promise<any>`
 
-Requests the wallet to sign an arbitrary message.
+Requests the wallet to sign an arbitrary message. It resolves to `{ signature }`: the hex of an Ed25519 or ML-DSA-65 signature over the message's UTF-8 bytes, by `provider.key_scheme`.
 
 ---
 

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { Connection } from '../src/connection';
 import { createLoopCip103Provider, type LoopCip103Bridge } from '../src/cip103/loop-adapter';
-import type { Account } from '../src/types';
+import { keySchemeOfPublicKey, type Account } from '../src/types';
 
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
@@ -51,6 +51,35 @@ function fixture() {
     calls: () => calls,
   };
 }
+
+test('the primary account says how its key signs when the wallet does, and nothing else', async () => {
+  const metadata = { primary: true, partyId: 'alice::namespace', publicKey: 'key', hint: 'alice', namespace: 'namespace', status: 'allocated' as const, networkId: 'canton:test', signingProviderId: 'loop' };
+  const accountWith = (keyScheme?: string) => {
+    const account = { party_id: 'alice::namespace', public_key: 'key', auth_token: 'private', cip103: { ...metadata, ...(keyScheme ? { keyScheme } : {}) } } as Account;
+    const bridge: LoopCip103Bridge = {
+      walletUrl: 'https://loop.test', restore: async () => {}, connect: async () => {}, disconnect: async () => {},
+      account: async () => account,
+      providerStatus: async () => ({ network_id: 'canton:test', signing_provider_id: 'loop', is_network_connected: true }),
+      submitTransaction: async () => {}, signMessage: async () => {},
+      onSessionChanged: () => {},
+      ledgerApi: async () => ({}),
+    };
+    return createLoopCip103Provider(bridge).request({ method: 'getPrimaryAccount' }) as Promise<Record<string, unknown>>;
+  };
+
+  expect((await accountWith('ml-dsa-65')).keyScheme).toBe('ml-dsa-65');
+  expect((await accountWith('ed25519')).keyScheme).toBe('ed25519');
+  expect(await accountWith()).not.toHaveProperty('keyScheme');
+  expect(await accountWith('rsa')).not.toHaveProperty('keyScheme');
+});
+
+test('the provider tells the key scheme by the size of the public key', () => {
+  expect(keySchemeOfPublicKey('ab'.repeat(32))).toBe('ed25519');
+  expect(keySchemeOfPublicKey('ab'.repeat(1952))).toBe('ml-dsa-65');
+  expect(keySchemeOfPublicKey('ab'.repeat(33))).toBeUndefined();
+  expect(keySchemeOfPublicKey('zz'.repeat(32))).toBeUndefined();
+  expect(keySchemeOfPublicKey(undefined)).toBeUndefined();
+});
 
 test('provider rejects unauthenticated ledger reads before forwarding', async () => {
   const f = fixture();
