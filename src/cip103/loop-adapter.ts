@@ -1,4 +1,5 @@
 import type { Account, ConnectProviderStatus, TransactionPayload } from '../types';
+import { toKeyScheme } from '../types';
 import { createTransactionHandlers } from './transactions';
 import type { TransactionProgressListener } from '../provider';
 import { generateRequestId } from '../provider';
@@ -51,7 +52,12 @@ export function createLoopCip103Provider(bridge: LoopCip103Bridge, options: Loop
       || typeof signingProviderId !== 'string' || !signingProviderId.trim()) {
       throw new Cip103ProviderRpcError(-32603, 'Invalid account metadata');
     }
-    return { primary, partyId, publicKey, hint, namespace, status, networkId, signingProviderId };
+    const keyScheme = toKeyScheme(metadata.keyScheme);
+
+    return {
+      primary, partyId, publicKey, hint, namespace, status, networkId, signingProviderId,
+      ...(keyScheme ? { keyScheme } : {}),
+    };
   }
 
   async function snapshot(restore = true, retry = true): Promise<{ status: Cip103StatusEvent; accounts: Cip103Wallet[] }> {

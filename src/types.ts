@@ -5,10 +5,29 @@ export type Network = 'devnet' | 'testnet' | 'mainnet' | 'local' | 'dev' | 'test
 
 export type UsdcBridgeAccessType = 'not_requested' | 'pending' | 'granted';
 
+/** The scheme of the wallet's key: Ed25519, or ML-DSA-65 for a quantum-resistant account. */
+export type KeyScheme = 'ed25519' | 'ml-dsa-65';
+
+/** key_scheme as the wallet answers it, or undefined from a wallet that does not say (an Ed25519 key then). */
+export const toKeyScheme = (value: unknown): KeyScheme | undefined => (
+  value === 'ed25519' || value === 'ml-dsa-65' ? value : undefined
+);
+
+/** The scheme of a hex public key by its size: 32 bytes Ed25519, 1952 bytes ML-DSA-65; undefined otherwise. */
+export const keySchemeOfPublicKey = (publicKeyHex: string | undefined): KeyScheme | undefined => {
+  if (!publicKeyHex || !/^[0-9a-fA-F]+$/.test(publicKeyHex)) return undefined;
+  if (publicKeyHex.length === 64) return 'ed25519';
+  if (publicKeyHex.length === 3904) return 'ml-dsa-65';
+
+  return undefined;
+};
+
 export type Account = {
   party_id: string;
   auth_token: string;
   public_key: string;
+  /** How public_key signs: verify the user's message signatures with this scheme. */
+  key_scheme?: KeyScheme;
   email?: string;
   cip103?: Cip103Wallet;
 

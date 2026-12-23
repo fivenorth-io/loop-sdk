@@ -230,6 +230,22 @@ try {
 }
 ```
 
+`provider.signMessage` resolves to `{ signature }`, the signature in hex. A wallet's key is Ed25519 or, for a quantum-resistant account, ML-DSA-65. `provider.key_scheme` says which (`'ed25519'` or `'ml-dsa-65'`), so you know how to verify the signature against `provider.public_key`:
+
+- `ed25519`: a 64-byte Ed25519 signature over the message's UTF-8 bytes, with the 32-byte public key.
+- `ml-dsa-65`: a 3309-byte ML-DSA-65 signature (FIPS 204, pure, empty context) over the message's UTF-8 bytes, with the 1952-byte public key.
+
+```javascript
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import { ed25519 } from '@noble/curves/ed25519.js';
+
+const fromHex = (hex) => Uint8Array.from(hex.match(/../g).map((byte) => parseInt(byte, 16)));
+const { signature } = await provider.signMessage(message);
+const bytes = new TextEncoder().encode(message);
+const verify = provider.key_scheme === 'ml-dsa-65' ? ml_dsa65.verify : ed25519.verify;
+const valid = verify(fromHex(signature), bytes, fromHex(provider.public_key));
+```
+
 ---
 
 ### Transfer (built-in helper)

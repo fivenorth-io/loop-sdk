@@ -11,7 +11,7 @@ import type {
   EstimatedGasResponse,
   DeduplicationPeriodInput,
 } from './types';
-import { MessageType, type Account } from './types';
+import { MessageType, keySchemeOfPublicKey, type Account, type KeyScheme } from './types';
 import { PopupClosedError, RejectRequestError, RequestTimeoutError, UnauthorizedError, extractErrorCode, isUnauthCode } from './errors';
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 300000; // 5 minutes
@@ -76,6 +76,11 @@ export class Provider {
     public connection: Connection;
     public party_id: string;
     public public_key: string;
+    /**
+     * How public_key signs, told by its size: "ed25519" (32 bytes) or "ml-dsa-65" (1952 bytes, a quantum-resistant
+     * account). Verify the user's message signatures with this scheme.
+     */
+    public key_scheme?: KeyScheme;
     public email?: string;
     private auth_token: string;
     private requests: Map<string, any> = new Map();
@@ -93,6 +98,7 @@ export class Provider {
         this.connection = connection;
         this.party_id = party_id;
         this.public_key = public_key;
+        this.key_scheme = keySchemeOfPublicKey(public_key);
         this.email = email;
         this.auth_token = auth_token; 
         this.hooks = hooks;

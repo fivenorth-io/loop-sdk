@@ -146,6 +146,8 @@ export type Cip103Wallet = {
     "status": "initialized" | "allocated" | "removed";
     "hint": string;
     "publicKey": string;
+    /** How publicKey signs ("ed25519" or "ml-dsa-65"); absent from a wallet that does not say (Ed25519 then). */
+    "keyScheme"?: "ed25519" | "ml-dsa-65";
     "namespace": string;
     "networkId": string;
     "signingProviderId": string;
