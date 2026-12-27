@@ -133,7 +133,7 @@
                     appName: 'Demo DAPP',
                     network: networkEnv,
                     onTransactionUpdate: (payload, message) => {
-                        console.log('Transaction update:', payload, message);
+                        console.log('Transaction update:', payload.status);
                         setTxUpdate(payload);
                         setTxUpdateLog(new Date().toISOString());
                         setLastBroadcast(message || null);
@@ -146,7 +146,7 @@
                     onAccept: (prov) =>
                     {
                         setProvider(prov);
-                        console.log('Provider:', prov);
+                        console.log('Provider:', prov.party_id);
                         setAccount({ partyId: prov.party_id, publicKey: prov.public_key });
                     },
                     onReject: () =>

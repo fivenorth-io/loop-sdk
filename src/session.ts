@@ -1,3 +1,4 @@
+import { describeError } from './log';
 import { generateRequestId } from './provider';
 
 const STORAGE_KEY_LOOP_CONNECT = 'loop_connect';
@@ -102,7 +103,7 @@ export class SessionInfo  {
     try {
       session = new SessionInfo(JSON.parse(existingConnectionRaw));
     } catch (error) {
-      console.error('Failed to parse existing connection info, local storage is corrupted.', error);
+      console.error('Failed to parse existing connection info, local storage is corrupted.', describeError(error));
       localStorage.removeItem(STORAGE_KEY_LOOP_CONNECT);
 
       session = new SessionInfo({ sessionId: generateRequestId() });
