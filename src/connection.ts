@@ -226,7 +226,7 @@ export class Connection {
 
         if (!response.ok) {
             const details = await this.parseErrorResponse(response);
-            console.error('Failed to prepare transfer.', details);
+            console.error('Failed to prepare transfer.', response.status, details?.code ?? '');
             throw new Error(this.errorMessage(details, `Failed to prepare transfer with status ${response.status}.`));
         }
 

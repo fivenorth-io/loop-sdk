@@ -1,5 +1,6 @@
 import QRCode from "qrcode";
 import { getPositions as getAlignmentPositions } from "qrcode/lib/core/alignment-pattern";
+import { describeError } from "./log";
 import { svgElement } from "./svg";
 
 const FINDER_SIZE = 7;
@@ -82,7 +83,7 @@ export function renderConnectQrSvg(url: string, pixelSize: number): SVGSVGElemen
 	try {
 		qr = QRCode.create(url, { errorCorrectionLevel: "H" });
 	} catch (error) {
-		console.error(`[LoopSDK] Failed to generate QR code for ${url}`, error);
+		console.error(`[LoopSDK] Failed to generate QR code for a connect link of ${url.length} characters.`, describeError(error));
 		return null;
 	}
 

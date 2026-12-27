@@ -13,6 +13,7 @@ import type {
 } from './types';
 import { MessageType, keySchemeOfPublicKey, type Account, type KeyScheme } from './types';
 import { PopupClosedError, RejectRequestError, RequestTimeoutError, UnauthorizedError, extractErrorCode, isUnauthCode } from './errors';
+import { describeError, describeMessage } from './log';
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 300000; // 5 minutes
 export type RequestFinishStatus = 'success' | 'rejected' | 'timeout' | 'error';
@@ -125,7 +126,7 @@ export class Provider {
             if (observer.listener(message.payload)) this.transactionObservers.delete(observedId);
         }
         if (progress) return;
-        console.log('Received response:', message);
+        console.log('Received response:', describeMessage(message));
 
         if (
             message?.type === MessageType.TRANSACTION_COMPLETED &&
@@ -316,7 +317,7 @@ export class Provider {
 
                     requestContext = await this.hooks?.onRequestStart?.(messageType, options?.requestLabel);
                 } catch (error) {
-                    console.error('[LoopSDK] error when checking connection status', error);
+                    console.error('[LoopSDK] error when checking connection status', describeError(error));
                     this.hooks?.onRequestFinish?.({
                         status: 'error',
                         messageType,
@@ -357,7 +358,7 @@ export class Provider {
                   this.requests.delete(requestId);
                   this.signedRequests.delete(requestId);
                   this.transactionObservers.delete(requestId);
-                  console.error('[LoopSDK] error when sending request', error);
+                  console.error('[LoopSDK] error when sending request', describeError(error));
                   this.hooks?.onRequestFinish?.({
                     status: 'error', messageType, requestLabel: options?.requestLabel, requestContext,
                   });
@@ -461,7 +462,7 @@ export class Provider {
                 },
             }));
         } catch (error) {
-            console.warn('[LoopSDK] failed to reject pending request', error);
+            console.warn('[LoopSDK] failed to reject pending request', describeError(error));
         }
     }
 }

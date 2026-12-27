@@ -3,6 +3,7 @@ import { openConnectModal, type ConnectModalHandle } from "./connect-modal";
 import { extractErrorCode, isUnauthCode, UnauthorizedError } from "./errors";
 import type { ProviderHooks } from "./provider";
 import { generateRequestId, Provider } from "./provider";
+import { describeError, describeMessage } from "./log";
 import { SessionInfo } from "./session";
 import type {
 	Account,
@@ -225,12 +226,12 @@ class LoopSDK {
 			this.session.authorized();
 		} catch (err) {
 			if (err instanceof UnauthorizedError) {
-				console.error("Unauthorized error when verifying session.", err);
+				console.error("Unauthorized error when verifying session.", describeError(err));
 				this.session.reset();
 				return;
 			}
 			// This could be a network error or a server outage, we will not clear out the session
-			console.error("[LoopSDK] Failed to verify session.", err);
+			console.error("[LoopSDK] Failed to verify session.", describeError(err));
 			// re-raise the error to let upstream layer handle it
 			throw err;
 		}
@@ -310,7 +311,7 @@ class LoopSDK {
 				if (this.cip103Provider && epoch !== this.cip103Epoch) {
 					// A disconnect may finish while ticket creation is still in flight.
 					await this.connection.disconnect(ticketId, ticketAuthToken).catch(error => {
-						console.warn("[LoopSDK] Failed to revoke canceled connect ticket.", error);
+						console.warn("[LoopSDK] Failed to revoke canceled connect ticket.", describeError(error));
 					});
 					throw new Cip103ProviderRpcError(4100, "Session changed during connection");
 				}
@@ -327,7 +328,7 @@ class LoopSDK {
 
 			this.showQrCode(this.buildConnectUrls(this.session!.ticketId!));
 		} catch (error) {
-			console.error(error);
+			console.error("[LoopSDK] Failed to connect.", describeError(error));
 			throw error;
 		}
 	}
@@ -338,14 +339,12 @@ class LoopSDK {
 		const errCode = extractErrorCode(message);
 
 		if (isUnauthCode(errCode)) {
-			console.warn("[LoopSDK] Detected session invalidation:", errCode, {
-				message,
-			});
+			console.warn("[LoopSDK] Detected session invalidation:", describeMessage(message));
 			this.logout();
 			return;
 		}
 
-		console.log("[LoopSDK] WS message received:", message);
+		console.log("[LoopSDK] WS message received:", describeMessage(message));
 		if (message.type === MessageType.HANDSHAKE_ACCEPT) {
 			console.log("[LoopSDK] Entering HANDSHAKE_ACCEPT flow");
 			const { partyId, publicKey, email, isFromOldDomain } = message.payload || {};
@@ -384,7 +383,7 @@ class LoopSDK {
 				} catch (error) {
 					console.error(
 						"Failed to update local storage with auth token.",
-						error,
+						describeError(error),
 					);
 				}
 			}
@@ -556,7 +555,7 @@ class LoopSDK {
 		const authToken = this.session?.authToken;
 		if (ticketId && authToken) {
 			this.connection?.disconnect(ticketId, authToken).catch((error) => {
-				console.warn("[LoopSDK] Failed to disconnect connect ticket.", error);
+				console.warn("[LoopSDK] Failed to disconnect connect ticket.", describeError(error));
 			});
 		}
 
