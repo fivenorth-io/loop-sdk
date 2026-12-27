@@ -18,7 +18,7 @@ bun add @fivenorth/loop-sdk
 Or via CDN (no build process required):
 
 ```javascript
-import { loop } from "https://unpkg.com/@fivenorth/loop-sdk@0.18.0/dist";
+import { loop } from "https://unpkg.com/@fivenorth/loop-sdk@0.18.1/dist";
 ```
 
 Then import into your dApp:
@@ -38,7 +38,7 @@ loop.init({
     appName: 'My Awesome dApp',
     network: 'local', // or 'devnet', 'mainnet'
     onTransactionUpdate: (payload) => {
-        console.log('Transaction update:', payload);
+        console.log('Transaction update:', payload.status);
     },
     options: {
         openMode: 'popup', // or 'tab'
@@ -46,7 +46,7 @@ loop.init({
         redirectUrl: 'https://mydapp.com/after-connect', // optional
     },
     onAccept: (provider) => {
-        console.log('Connected!', provider);
+        console.log('Connected!', provider.party_id);
     },
     onReject: () => {
         console.log('Connection rejected by user.');

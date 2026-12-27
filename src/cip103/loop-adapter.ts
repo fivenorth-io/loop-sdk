@@ -3,6 +3,7 @@ import { createTransactionHandlers } from './transactions';
 import type { TransactionProgressListener } from '../provider';
 import { generateRequestId } from '../provider';
 import { UnauthorizedError } from '../errors';
+import { describeError } from '../log';
 import { Cip103Provider, CIP103_API_VERSION } from './provider';
 import { Cip103ProviderRpcError, toCip103Error } from './errors';
 import type { Cip103ConnectResult, Cip103EventMap, Cip103StatusEvent, Cip103Wallet, Cip103LedgerApiRequest, Cip103LedgerApiResult } from './types';
@@ -36,7 +37,7 @@ export function createLoopCip103Provider(bridge: LoopCip103Bridge, options: Loop
   let disconnectPromise: Promise<null> | undefined;
 
   function notify<E extends keyof Cip103EventMap>(event: E, payload: Cip103EventMap[E]) {
-    try { provider.emit(event, payload); } catch (error) { console.error('[LoopSDK] CIP-0103 listener failed', error); }
+    try { provider.emit(event, payload); } catch (error) { console.error('[LoopSDK] CIP-0103 listener failed', describeError(error)); }
   }
 
   function mapAccount(account: Account): Cip103Wallet {
