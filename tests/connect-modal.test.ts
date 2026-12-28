@@ -10,6 +10,7 @@ mock.module('../src/connect-modal', () => ({
 }));
 const { loop } = await import('../src/index');
 const { Connection } = await import('../src/connection');
+const { SessionInfo } = await import('../src/session');
 const sdk = loop as any;
 
 test('closing the connect modal clears the session and calls onReject', () => {
@@ -57,4 +58,27 @@ test('connecting again right after closing the modal opens a socket for the new 
     globalThis.WebSocket = RealWebSocket;
     sdk.connection = null;
   }
+});
+
+test('connecting again while the first link waits listens to the new link', async () => {
+  const connection = new Connection({ network: 'local' }) as any;
+  const session = new SessionInfo({ sessionId: 'session-1' });
+  const listened: string[] = [];
+  const closed: string[] = [];
+  let tickets = 0;
+  session.save = () => {};
+  Object.assign(connection, {
+    getTicket: async () => ({ ticket_id: `ticket-${++tickets}`, auth_token: 'auth' }),
+    attachWebSocket: (ticketId: string) => {
+      listened.push(ticketId);
+      connection.ws = { close: () => { closed.push(ticketId); } };
+    },
+  });
+  const site = new (loop.constructor as any)();
+  Object.assign(site, { connection, session });
+  await site.connect();
+  await site.connect();
+  expect(site.getConnectUrl()).toContain('ticket-2');
+  expect(listened).toEqual(['ticket-1', 'ticket-2']);
+  expect(closed).toEqual(['ticket-1']);
 });
