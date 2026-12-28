@@ -1,5 +1,5 @@
 import styles from "./styles/connect-modal.css" with { type: "text" };
-import { renderConnectQrSvg } from "./connect-qr";
+import { renderConnectQrImage, renderConnectQrSvg } from "./connect-qr";
 import { svgElement } from "./svg";
 
 const HOST_ID = "loop-sdk-connect-overlay";
@@ -216,7 +216,12 @@ export function openConnectModal({
 
 	// dApps hid the old modal with rules on its id or class. Honour that by leaving the
 	// host in place but never opening the dialog; the connect flow continues without it.
-	if (isHiddenByPage(host)) return { close };
+	// Those that draw their own window copy the QR code from an image in the host.
+	if (isHiddenByPage(host)) {
+		host.style.display = "none";
+		host.appendChild(renderConnectQrImage(primaryUrl));
+		return { close };
+	}
 
 	// Otherwise the host opts out of the page's styles so unrelated rules cannot hide it.
 	host.style.cssText = HOST_STYLE;
@@ -226,6 +231,17 @@ export function openConnectModal({
 }
 
 function isHiddenByPage(host: HTMLElement): boolean {
-	const { display, visibility } = getComputedStyle(host);
-	return display === "none" || visibility === "hidden";
+	const style = getComputedStyle(host);
+	if (style.display === "none" || style.visibility === "hidden") return true;
+	if (Number(style.opacity) !== 0) return false;
+	try {
+		// A fade-in starts at zero too, so look at where it ends. An endless one never does.
+		for (const animation of host.getAnimations()) {
+			if (animation.effect?.getComputedTiming().endTime === Infinity) animation.cancel();
+			else animation.finish();
+		}
+	} catch {
+		return false;
+	}
+	return Number(style.opacity) === 0;
 }

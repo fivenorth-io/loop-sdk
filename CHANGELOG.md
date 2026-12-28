@@ -4,6 +4,7 @@
 
 ### What Changed
 
+- **connect:** a dApp that hides the connect modal with `opacity: 0` keeps its own window, the same as with `display: none` or `visibility: hidden`. For a dApp that copies the QR code, it is an `<img>` in `#loop-sdk-connect-overlay` again.
 - **keys:** quantum-resistant (ML-DSA-65) wallet accounts. `provider.key_scheme` is `'ed25519'` or `'ml-dsa-65'`, told by the size of `provider.public_key`; the CIP-0103 account carries `keyScheme` when the wallet sends it. A message signature of an ML-DSA-65 account is a 3309-byte ML-DSA-65 signature: the [usage guide](https://docs.fivenorth.io/loop-sdk/usage/#sign-a-message) shows how to verify either kind.
 - **server-sdk:** `loop.init({ privateKey })` takes an ML-DSA-65 wallet key as the wallet exports it (`mldsa65:` and 64 hex characters) and signs with ML-DSA-65; `getSigner().getKeyScheme()` says which. Ed25519 keys work as before. `@noble/post-quantum` is bundled into the server build.
 
