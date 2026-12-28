@@ -90,8 +90,8 @@ with each `pageToken`. A page over 8 MiB fails with `400`. Ask again without
 at the previous page's `lowestPageOffsetExclusive` instead.
 
 A later run can start after the end offset it used last time. Ledger requests are
-limited to three in a row, then one every three seconds. For a long history, store
-each page as it arrives instead of keeping every update in memory.
+limited to 20 in a row, then four per second. For a long history, store each page
+as it arrives instead of keeping every update in memory.
 
 On mainnet, Loop's participant node keeps about the last 30 days of updates. Older
 updates cannot be read, and there is no backfill.
