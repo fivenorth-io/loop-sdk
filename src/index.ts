@@ -318,13 +318,12 @@ class LoopSDK {
 				this.session!.setTicketId(ticketId, ticketAuthToken);
 			}
 
-			if (!this.connection.connectInProgress()) {
-				this.connection.connectWebSocket(
-					this.session!.ticketId!,
-					this.session!.ticketAuthToken!,
-					this.handleWebSocketMessage.bind(this),
-				);
-			}
+			this.connection.closeWebSocket();
+			this.connection.connectWebSocket(
+				this.session!.ticketId!,
+				this.session!.ticketAuthToken!,
+				this.handleWebSocketMessage.bind(this),
+			);
 
 			this.showQrCode(this.buildConnectUrls(this.session!.ticketId!));
 		} catch (error) {
