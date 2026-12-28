@@ -42,13 +42,9 @@ export class SessionInfo  {
   setTicketId(ticketId: string, ticketAuthToken?: string): void {
     this.ticketId = ticketId;
     this.ticketAuthToken = ticketAuthToken;
+    // The token from before belongs to another ticket.
+    this.authToken = undefined;
     this.save()
-  }
-
-  clearTicket(): void {
-    this.ticketId = undefined;
-    this.ticketAuthToken = undefined;
-    this.save();
   }
 
   // set the session as authorized when we succesfully validate the session with the backend
@@ -107,6 +103,12 @@ export class SessionInfo  {
       localStorage.removeItem(STORAGE_KEY_LOOP_CONNECT);
 
       session = new SessionInfo({ sessionId: generateRequestId() });
+    }
+
+    // Up to 0.18.1 an account could be stored with the ticket of a link that nobody approved.
+    if (session.authToken && session.ticketAuthToken && session.authToken !== session.ticketAuthToken) {
+      console.warn('[LoopSDK] Stored session has the ticket of another link. Reconnect required.');
+      session.reset();
     }
 
     return session;

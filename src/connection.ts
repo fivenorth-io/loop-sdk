@@ -116,6 +116,12 @@ export class Connection {
         ws?.close();
     }
 
+    // forgetTicket keeps a provider that the page still holds from opening the socket again
+    forgetTicket() {
+        this.ticketId = null;
+        this.ticketAuthToken = null;
+    }
+
     async getTicket(appName: string, sessionId: string, version: string): Promise<{ ticket_id: string, auth_token: string }> {
         const response = await fetch(`${this.apiUrl}/api/v1/.connect/pair/tickets`, {
             method: 'POST',

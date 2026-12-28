@@ -26,6 +26,7 @@ class LoopSDK {
 	private connection: Connection | null = null;
 	private session: SessionInfo | null = null;
 	private provider: Provider | null = null;
+	private restoring: Promise<void> | null = null;
 	private openMode: "popup" | "tab" = "popup";
 	private requestSigningMode: "popup" | "tab" = "popup";
 	private popupWindow: Window | null = null;
@@ -38,7 +39,6 @@ class LoopSDK {
 	private cip103Provider: Cip103Provider | null = null;
 	private cip103SessionListeners = new Set<() => void>();
 	private cip103RejectConnect: ((error: Error) => void) | null = null;
-	private cip103Restore: Promise<void> | null = null;
 	private cip103Epoch = 0;
 	public wallet: Wallet;
 
@@ -97,7 +97,21 @@ class LoopSDK {
 		this.requestSigningMode = resolvedOptions.requestSigningMode;
 		this.redirectUrl = resolvedOptions.redirectUrl;
 
-		this.connection = new Connection({ network, walletUrl, secondaryWalletUrl, apiUrl });
+		const connection = new Connection({ network, walletUrl, secondaryWalletUrl, apiUrl });
+		if (this.connection?.apiUrl === connection.apiUrl) {
+			// The same network again, so its link or session goes on.
+			this.connection.walletUrl = connection.walletUrl;
+			this.connection.secondaryWalletUrl = connection.secondaryWalletUrl;
+			return;
+		}
+		if (this.connection) {
+			// What is only stored can belong to the new network.
+			if (!this.provider) this.session = null;
+			this.logout();
+			this.connection.forgetTicket();
+			this.restoring = null;
+		}
+		this.connection = connection;
 	}
 
 	getCip103Provider(options: LoopCip103Options = {}): Cip103Provider {
@@ -111,10 +125,7 @@ class LoopSDK {
 			walletUrl: connection.walletUrl,
 			restore: async () => {
 				checkConnection();
-				if (!this.provider) {
-					this.cip103Restore ??= this.autoConnect().finally(() => { this.cip103Restore = null; });
-					await this.cip103Restore;
-				}
+				if (!this.provider) await this.autoConnect();
 			},
 			connect: async (timeout) => { checkConnection(); await this.connectForCip103(timeout); },
 			disconnect: async () => {
@@ -126,7 +137,7 @@ class LoopSDK {
 				const ticketId = this.session.ticketId;
 				const token = this.session.authToken ?? this.session.ticketAuthToken;
 				if (ticketId && token) await connection.disconnect(ticketId, token);
-				this.clearLocalSession();
+				if (connection === this.connection) this.clearLocalSession();
 			},
 			account: async () => {
 				checkConnection();
@@ -193,7 +204,7 @@ class LoopSDK {
 	// attempt to load a session from storage if it exists, parse it and validate it
 	// if the session is valid, set the session object and return it
 	// otherwise, clear the session storage and initialize a new session
-	private async loadSessionInfo(): Promise<void> {
+	private async loadSessionInfo(connection: Connection): Promise<void> {
 		if (this.session) {
 			// session already loaded, no need to reload again
 			return;
@@ -209,9 +220,10 @@ class LoopSDK {
 
 		try {
 			// when authorized, authToken is always defined
-			const verifiedAccount = await this.connection?.verifySession(
+			const verifiedAccount = await connection.verifySession(
 				this.session.authToken!,
 			);
+			if (connection !== this.connection) return;
 			if (
 				!verifiedAccount ||
 				verifiedAccount?.party_id !== this.session.partyId
@@ -225,6 +237,7 @@ class LoopSDK {
 
 			this.session.authorized();
 		} catch (err) {
+			if (connection !== this.connection) return;
 			if (err instanceof UnauthorizedError) {
 				console.error("Unauthorized error when verifying session.", describeError(err));
 				this.session.reset();
@@ -243,7 +256,19 @@ class LoopSDK {
 			throw new Error("SDK not initialized. Call init() first.");
 		}
 
-		await this.loadSessionInfo();
+		// connect() can come during the check of the stored session and needs its answer.
+		this.restoring ??= this.restoreSession(this.connection);
+		return this.restoring;
+	}
+
+	private async restoreSession(connection: Connection): Promise<void> {
+		try {
+			await this.loadSessionInfo(connection);
+		} finally {
+			// onAccept can already lead to the next connect().
+			if (connection === this.connection) this.restoring = null;
+		}
+		if (connection !== this.connection) return;
 		if (!this.session) {
 			throw new Error(
 				"No valid session found. The network connection maynot available or the backend is not reachable.",
@@ -272,20 +297,22 @@ class LoopSDK {
 			this.connection.connectWebSocket(
 				this.session!.ticketId!,
 				this.session!.ticketAuthToken,
-				this.handleWebSocketMessage.bind(this),
+				this.handleWebSocketMessage.bind(this, this.session!.ticketId!),
 			);
 			return Promise.resolve();
 		}
 	}
 
-	async connect() {
+	async connect(): Promise<void> {
 		if (!this.connection) {
 			throw new Error("SDK not initialized. Call init() first.");
 		}
 
+		const { connection } = this;
 		const epoch = this.cip103Epoch;
 		await this.autoConnect();
 		if (this.cip103Provider && epoch !== this.cip103Epoch) throw new Cip103ProviderRpcError(4100, "Session changed during connection");
+		if (connection !== this.connection) return this.connect();
 
 		if (!this.session) {
 			throw new Error("No valid session found. The network connection maynot available or the backend is not reachable.");
@@ -298,41 +325,40 @@ class LoopSDK {
 		}
 
 		try {
-			this.session.clearTicket();
-			if (!this.session.ticketId) {
-				if (!this.session.sessionId) {
-					throw new Error("Session ID is required to create a connect ticket.");
-				}
-				const { ticket_id: ticketId, auth_token: ticketAuthToken } = await this.connection.getTicket(
-					this.appName,
-					this.session.sessionId,
-					this.version,
-				);
-				if (this.cip103Provider && epoch !== this.cip103Epoch) {
-					// A disconnect may finish while ticket creation is still in flight.
-					await this.connection.disconnect(ticketId, ticketAuthToken).catch(error => {
-						console.warn("[LoopSDK] Failed to revoke canceled connect ticket.", describeError(error));
-					});
-					throw new Cip103ProviderRpcError(4100, "Session changed during connection");
-				}
-				this.session!.setTicketId(ticketId, ticketAuthToken);
+			if (!this.session.sessionId) {
+				throw new Error("Session ID is required to create a connect ticket.");
 			}
-
-			this.connection.closeWebSocket();
-			this.connection.connectWebSocket(
-				this.session!.ticketId!,
-				this.session!.ticketAuthToken!,
-				this.handleWebSocketMessage.bind(this),
+			const { ticket_id: ticketId, auth_token: ticketAuthToken } = await connection.getTicket(
+				this.appName,
+				this.session.sessionId,
+				this.version,
 			);
+			if (this.cip103Provider && epoch !== this.cip103Epoch) {
+				// A disconnect may finish while ticket creation is still in flight.
+				await connection.disconnect(ticketId, ticketAuthToken).catch(error => {
+					console.warn("[LoopSDK] Failed to revoke canceled connect ticket.", describeError(error));
+				});
+				throw new Cip103ProviderRpcError(4100, "Session changed during connection");
+			}
+			if (connection !== this.connection) return this.connect();
+			// The wallet can approve the first link in the meantime.
+			if (this.session.isAuthorized()) return;
+			this.session.setTicketId(ticketId, ticketAuthToken);
 
-			this.showQrCode(this.buildConnectUrls(this.session!.ticketId!));
+			connection.closeWebSocket();
+			connection.connectWebSocket(ticketId, ticketAuthToken, this.handleWebSocketMessage.bind(this, ticketId));
+
+			this.showQrCode(this.buildConnectUrls(ticketId));
 		} catch (error) {
 			console.error("[LoopSDK] Failed to connect.", describeError(error));
 			throw error;
 		}
 	}
 
-	private handleWebSocketMessage(event: MessageEvent) {
+	private handleWebSocketMessage(ticketId: string, event: MessageEvent) {
+		// A second socket of a link that ended can still be open.
+		if (ticketId !== this.session?.ticketId) return;
+
 		const message = JSON.parse(event.data);
 
 		const errCode = extractErrorCode(message);
@@ -571,6 +597,7 @@ class LoopSDK {
 	}
 
 	private createProviderHooks(): ProviderHooks {
+		const { connection } = this;
 		const pendingWindows = new Map<Window, number>();
 		return {
 			onRequestStart: () => {
@@ -593,7 +620,10 @@ class LoopSDK {
 				}
 			},
 			onTransactionUpdate: this.onTransactionUpdate ?? undefined,
-			onSessionInvalid: () => this.invalidateLocalSession(),
+			onSessionInvalid: () => {
+				// The page can still hold a provider of the old network.
+				if (connection === this.connection) this.invalidateLocalSession();
+			},
 		};
 	}
 }
