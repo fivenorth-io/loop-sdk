@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { loop } from '../src/index';
 import type { Provider } from '../src/provider';
 
+const LOCAL = 'http://localhost:8080';
+const TESTNET = 'https://testnet.cantonloop.com';
 const SESSION = {
   sessionId: 'session-1', ticketId: 'ticket-0', ticketAuthToken: 'token-0', authToken: 'token-0', partyId: 'alice::1220', publicKey: 'key',
 };
@@ -14,6 +16,7 @@ type Request = { url: string; token?: string; answer: (body: object, status?: nu
 let requests: Request[];
 let sockets: FakeSocket[];
 let accepted: Provider[];
+let rejected: number;
 let links: string[];
 let stored: string | null;
 
@@ -21,9 +24,11 @@ class FakeSocket {
   static CONNECTING = 0;
   static OPEN = 1;
   readyState = 1;
+  sent: any[] = [];
   onopen!: () => void;
   onmessage!: (event: { data: string }) => void;
   constructor(public url: string) { sockets.push(this); queueMicrotask(() => this.onopen()); }
+  send(raw: string) { this.sent.push(JSON.parse(raw)); }
   close() { this.readyState = 2; }
   // A browser drops what comes after close().
   receive(message: object) { if (this.readyState === 1) this.onmessage({ data: JSON.stringify(message) }); }
@@ -37,6 +42,7 @@ beforeEach(() => {
   requests = [];
   sockets = [];
   accepted = [];
+  rejected = 0;
   links = [];
   stored = null;
   Object.assign(globalThis, {
@@ -61,8 +67,8 @@ beforeEach(() => {
 
 afterEach(() => { Object.assign(globalThis, originals); });
 
-function init(sdk: typeof loop) {
-  sdk.init({ appName: 'Shop', network: 'local', onAccept: provider => { accepted.push(provider); } });
+function init(sdk: typeof loop, network: 'local' | 'testnet' = 'local', walletUrl?: string) {
+  sdk.init({ appName: 'Shop', network, walletUrl, onAccept: provider => { accepted.push(provider); }, onReject: () => { rejected++; } });
 }
 
 function openPage(session?: object) {
@@ -84,6 +90,13 @@ async function showLink(sdk: typeof loop, n = 1) {
   await settle();
   await last('/pair/tickets').answer(ticket(n));
   await soon(connecting);
+}
+
+async function sign(provider: Provider, socket: FakeSocket) {
+  const signing = provider.signMessage('hello');
+  await settle();
+  socket.receive({ request_id: socket.sent[0]?.request_id, type: 'sign_raw_message', payload: 'signature' });
+  return soon(signing);
 }
 
 test('connect() during the check of the stored session uses its answer', async () => {
@@ -170,4 +183,215 @@ test('a link that nobody approved is not a session after a reload', async () => 
   await soon(openPage().autoConnect());
   expect(requests).toBeEmpty();
   expect(accepted).toBeEmpty();
+});
+
+test('the first link still connects while a second connect() waits for its own', async () => {
+  const sdk = openPage();
+  await showLink(sdk);
+  const connecting = sdk.connect();
+  await settle();
+  expect(sdk.getConnectUrl()).toContain('ticket-1');
+  sockets[0]!.approve();
+  await last('/pair/tickets').answer(ticket(2));
+  await soon(connecting);
+  expect(accepted).toHaveLength(1);
+  expect(links).toBeEmpty();
+  expect(sockets).toHaveLength(1);
+  expect(JSON.parse(stored!)).toMatchObject(storedTicket(1));
+});
+
+test('the first link still connects when a second connect() fails', async () => {
+  const sdk = openPage();
+  await showLink(sdk);
+  const connecting = sdk.connect().catch(error => error);
+  await settle();
+  await last('/pair/tickets').answer({}, 500);
+  expect(await soon(connecting)).toBeInstanceOf(Error);
+  expect(links[0]).toContain('ticket-1');
+  sockets[0]!.approve();
+  expect(accepted).toHaveLength(1);
+});
+
+test('init() with the same network keeps the link that waits', async () => {
+  const sdk = openPage();
+  await showLink(sdk);
+  init(sdk, 'local', 'http://localhost:3005');
+  expect(sdk.getConnectUrl()).toBe('http://localhost:3005/.connect/?ticketId=ticket-1');
+  sockets[0]!.approve();
+  expect(accepted).toHaveLength(1);
+  expect(await sign(accepted[0]!, sockets[0]!)).toBe('signature');
+});
+
+test('init() with the same network keeps the session', async () => {
+  const sdk = openPage(SESSION);
+  const restoring = sdk.autoConnect();
+  init(sdk);
+  const restoringAgain = sdk.autoConnect();
+  await settle();
+  await last('/pair/account').answer(account);
+  await soon(Promise.all([restoring, restoringAgain]));
+  expect(accepted).toHaveLength(1);
+  init(sdk);
+  await soon(sdk.connect());
+  expect(accepted).toHaveLength(2);
+  expect(sockets).toHaveLength(1);
+  expect(await sign(accepted[1]!, sockets[0]!)).toBe('signature');
+});
+
+test('init() with another network ends the link that waits', async () => {
+  const sdk = openPage();
+  await showLink(sdk);
+  init(sdk, 'testnet');
+  expect(links).toBeEmpty();
+  sockets[0]!.approve();
+  expect(accepted).toBeEmpty();
+  await showLink(sdk, 2);
+  expect(links[0]).toContain('ticket-2');
+  expect(last('/pair/tickets').url).toStartWith(TESTNET);
+  sockets[1]!.approve();
+  expect(accepted).toHaveLength(1);
+});
+
+test('init() with another network ends the session', async () => {
+  const sdk = openPage();
+  await showLink(sdk);
+  sockets[0]!.approve();
+  init(sdk, 'testnet');
+  expect(last('/disconnect').url).toStartWith(LOCAL);
+  await showLink(sdk, 2);
+  expect(links[0]).toContain('ticket-2');
+  sockets[1]!.approve();
+  expect(accepted).toHaveLength(2);
+});
+
+test.each([
+  ['logout()', (sdk: typeof loop) => sdk.logout()],
+  ['init() with another network', (sdk: typeof loop) => init(sdk, 'testnet')],
+])('a socket that is still open after %s does not end the next link', async (_, end) => {
+  const sdk = openPage();
+  await showLink(sdk);
+  sockets[0]!.approve();
+  sockets[0]!.readyState = 0;
+  void accepted[0]!.signMessage('a request before the socket is open').catch(() => {});
+  expect(sockets).toHaveLength(2);
+  end(sdk);
+  await showLink(sdk, 2);
+  sockets[0]!.readyState = 1;
+  sockets[0]!.receive({ type: 'ticket_revoked', payload: { status: 'disconnected' } });
+  expect(rejected).toBe(0);
+  sockets[2]!.approve();
+  expect(accepted).toHaveLength(2);
+});
+
+test('a provider of the old network does not end the link of the new one', async () => {
+  const sdk = openPage();
+  await showLink(sdk);
+  sockets[0]!.approve();
+  init(sdk, 'testnet');
+  await showLink(sdk, 2);
+  const reading = accepted[0]!.getAccount().catch(error => error);
+  await settle();
+  await last('/pair/account').answer({}, 401);
+  expect(await soon(reading)).toBeInstanceOf(Error);
+  expect(await soon(accepted[0]!.signMessage('hello').catch(error => error.message))).toBe('Cannot reconnect without a known ticket.');
+  expect(sockets).toHaveLength(2);
+  expect(rejected).toBe(0);
+  sockets[1]!.approve();
+  expect(accepted).toHaveLength(2);
+});
+
+test('a CIP-103 disconnect of the old network does not end the link of the new one', async () => {
+  const sdk = openPage();
+  await showLink(sdk);
+  sockets[0]!.approve();
+  const disconnecting = sdk.getCip103Provider().request({ method: 'disconnect' }).catch(error => error);
+  await settle();
+  init(sdk, 'testnet');
+  await showLink(sdk, 2);
+  await asked('/disconnect')[0]!.answer({});
+  await soon(disconnecting);
+  expect(links[0]).toContain('ticket-2');
+  sockets[1]!.approve();
+  expect(accepted).toHaveLength(2);
+});
+
+test('a provider of the old network does not end the session of the new one', async () => {
+  const sdk = openPage();
+  await showLink(sdk);
+  sockets[0]!.approve();
+  init(sdk, 'testnet');
+  await showLink(sdk, 2);
+  sockets[1]!.approve();
+  expect(await soon(accepted[0]!.signMessage('hello').catch(error => error.message))).toBe('Cannot reconnect without a known ticket.');
+  expect(rejected).toBe(0);
+  expect(await sign(accepted[1]!, sockets[1]!)).toBe('signature');
+});
+
+test.each([
+  ['a yes', (check: Request) => check.answer(account)],
+  ['a no', (check: Request) => check.answer({}, 401)],
+  ['no answer', (check: Request) => check.fail()],
+])('%s from the old network says nothing about a stored session after init()', async (_, answer) => {
+  const sdk = openPage(SESSION);
+  const restoring = sdk.autoConnect();
+  await settle();
+  init(sdk, 'testnet');
+  const restoringHere = sdk.autoConnect();
+  await settle();
+  const [before, now] = asked('/pair/account');
+  expect(now).toMatchObject({ url: `${TESTNET}/api/v1/.connect/pair/account`, token: 'token-0' });
+  await answer(before!);
+  await soon(restoring);
+  expect(accepted).toBeEmpty();
+  expect(JSON.parse(stored!)).toMatchObject(SESSION);
+  const connecting = sdk.connect();
+  await settle();
+  expect(asked('/pair/account')).toHaveLength(2);
+  await now!.answer(account);
+  await soon(Promise.all([restoringHere, connecting]));
+  expect(asked('/pair/tickets')).toBeEmpty();
+  expect(accepted).toHaveLength(1);
+});
+
+test('a yes from the old network does not count when the new one gives no answer', async () => {
+  const sdk = openPage(SESSION);
+  const restoring = sdk.autoConnect();
+  await settle();
+  init(sdk, 'testnet');
+  const restoringHere = sdk.autoConnect().catch(error => error);
+  await settle();
+  const [before, now] = asked('/pair/account');
+  await before!.answer(account);
+  await now!.fail();
+  await soon(Promise.all([restoring, restoringHere]));
+  await showLink(sdk);
+  expect(accepted).toBeEmpty();
+  expect(links[0]).toContain('ticket-1');
+});
+
+test('connect() goes on with the new network when init() comes during the check', async () => {
+  const sdk = openPage(SESSION);
+  const connecting = sdk.connect();
+  await settle();
+  init(sdk, 'testnet');
+  await asked('/pair/account')[0]!.answer(account);
+  await last('/pair/account').answer({}, 401);
+  await last('/pair/tickets').answer(ticket(1));
+  await soon(connecting);
+  expect(requests.slice(1).every(({ url }) => url.startsWith(TESTNET))).toBeTrue();
+  expect(accepted).toBeEmpty();
+  expect(links[0]).toContain('ticket-1');
+});
+
+test('connect() goes on with the new network when init() comes before its link', async () => {
+  const sdk = openPage();
+  const connecting = sdk.connect();
+  await settle();
+  init(sdk, 'testnet');
+  await last('/pair/tickets').answer(ticket(1));
+  expect(last('/pair/tickets').url).toStartWith(TESTNET);
+  await last('/pair/tickets').answer(ticket(2));
+  await soon(connecting);
+  expect(links[0]).toStartWith('https://wallet.testnet.looptech.io/.connect/?ticketId=ticket-2');
+  expect(sockets).toHaveLength(1);
 });

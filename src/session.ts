@@ -47,12 +47,6 @@ export class SessionInfo  {
     this.save()
   }
 
-  clearTicket(): void {
-    this.ticketId = undefined;
-    this.ticketAuthToken = undefined;
-    this.save();
-  }
-
   // set the session as authorized when we succesfully validate the session with the backend
   authorized(): void {
     if (this.ticketId === undefined || this.sessionId === undefined || this.authToken === undefined || this.partyId === undefined || this.publicKey === undefined) {

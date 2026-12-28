@@ -99,6 +99,7 @@ loop.init({
 ```
 
 #### Notes
+- A second `init()` with the same network keeps the link or session. With another network it ends them, and the user connects again.
 - `onAccept(provider)` is called when user approves via wallet.
 - `onReject()` is called when user rejects, in the wallet or by closing the connect modal.
 - `onTransactionUpdate(payload)` reports transaction results with `command_id` and, when available, `submission_id`. On success it also includes `update_id` and `update_data` (ledger transaction tree); on failure it includes `status: "failed"` and `error.error_message`.
