@@ -26,6 +26,7 @@ class LoopSDK {
 	private connection: Connection | null = null;
 	private session: SessionInfo | null = null;
 	private provider: Provider | null = null;
+	private restoring: Promise<void> | null = null;
 	private openMode: "popup" | "tab" = "popup";
 	private requestSigningMode: "popup" | "tab" = "popup";
 	private popupWindow: Window | null = null;
@@ -38,7 +39,6 @@ class LoopSDK {
 	private cip103Provider: Cip103Provider | null = null;
 	private cip103SessionListeners = new Set<() => void>();
 	private cip103RejectConnect: ((error: Error) => void) | null = null;
-	private cip103Restore: Promise<void> | null = null;
 	private cip103Epoch = 0;
 	public wallet: Wallet;
 
@@ -111,10 +111,7 @@ class LoopSDK {
 			walletUrl: connection.walletUrl,
 			restore: async () => {
 				checkConnection();
-				if (!this.provider) {
-					this.cip103Restore ??= this.autoConnect().finally(() => { this.cip103Restore = null; });
-					await this.cip103Restore;
-				}
+				if (!this.provider) await this.autoConnect();
 			},
 			connect: async (timeout) => { checkConnection(); await this.connectForCip103(timeout); },
 			disconnect: async () => {
@@ -243,7 +240,18 @@ class LoopSDK {
 			throw new Error("SDK not initialized. Call init() first.");
 		}
 
-		await this.loadSessionInfo();
+		// connect() can come during the check of the stored session and needs its answer.
+		this.restoring ??= this.restoreSession();
+		return this.restoring;
+	}
+
+	private async restoreSession(): Promise<void> {
+		try {
+			await this.loadSessionInfo();
+		} finally {
+			// onAccept can already lead to the next connect().
+			this.restoring = null;
+		}
 		if (!this.session) {
 			throw new Error(
 				"No valid session found. The network connection maynot available or the backend is not reachable.",
@@ -260,7 +268,7 @@ class LoopSDK {
 			}
 
 			this.provider = new Provider({
-				connection: this.connection,
+				connection: this.connection!,
 				party_id: this.session!.partyId!,
 				auth_token: this.session!.authToken!,
 				public_key: this.session!.publicKey!,
@@ -269,7 +277,7 @@ class LoopSDK {
 			});
 			this.notifyCip103Session();
 			this.onAccept?.(this.provider);
-			this.connection.connectWebSocket(
+			this.connection!.connectWebSocket(
 				this.session!.ticketId!,
 				this.session!.ticketAuthToken,
 				this.handleWebSocketMessage.bind(this),
