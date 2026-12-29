@@ -65,10 +65,13 @@ test('connecting again while the first link waits listens to the new link', asyn
   const session = new SessionInfo({ sessionId: 'session-1' });
   const listened: string[] = [];
   const closed: string[] = [];
+  const withdrawn: string[] = [];
   let tickets = 0;
   session.save = () => {};
+  session.reset = () => {};
   Object.assign(connection, {
     getTicket: async () => ({ ticket_id: `ticket-${++tickets}`, auth_token: 'auth' }),
+    disconnect: async (ticketId: string) => { withdrawn.push(ticketId); },
     attachWebSocket: (ticketId: string) => {
       listened.push(ticketId);
       connection.ws = { close: () => { closed.push(ticketId); } };
@@ -81,4 +84,7 @@ test('connecting again while the first link waits listens to the new link', asyn
   expect(site.getConnectUrl()).toContain('ticket-2');
   expect(listened).toEqual(['ticket-1', 'ticket-2']);
   expect(closed).toEqual(['ticket-1']);
+  expect(withdrawn).toEqual(['ticket-1']);
+  site.logout();
+  expect(withdrawn).toEqual(['ticket-1', 'ticket-2']);
 });

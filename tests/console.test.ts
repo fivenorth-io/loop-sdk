@@ -14,8 +14,9 @@ const CONTENT = 'madeUpContent';
 const SIGNATURE = 'madeUpSignature';
 
 const page = globalThis as any;
-const names = ['console', 'document', 'fetch', 'localStorage', 'WebSocket', 'window'];
+const names = ['console', 'document', 'fetch', 'localStorage', 'setInterval', 'WebSocket', 'window'];
 const originals = Object.fromEntries(names.map(name => [name, page[name]]));
+const timers: Timer[] = [];
 let printed: string[];
 let answers: Record<string, () => Response>;
 let socket: FakeSocket;
@@ -55,12 +56,16 @@ beforeEach(() => {
       setItem: (key: string, value: string) => stored.set(key, value),
       removeItem: (key: string) => stored.delete(key),
     },
+    setInterval: (run: () => void, ms: number) => { const timer = originals.setInterval(run, ms); timers.push(timer); return timer; },
     WebSocket: FakeSocket,
     window: Object.assign(new EventTarget(), { open: () => ({ closed: false, focus() {}, close() {} }) }),
   });
 });
 
-afterEach(() => { Object.assign(globalThis, originals); });
+afterEach(() => {
+  timers.splice(0).forEach(clearInterval);
+  Object.assign(globalThis, originals);
+});
 
 function newLoop(onAccept?: (provider: Provider) => void) {
   const sdk = new (loop.constructor as new () => typeof loop)();
@@ -245,7 +250,7 @@ test('the console shows the kind of error when the ticket of a canceled connect 
   makeTicket!();
   expect(await connecting).toMatchObject({ code: 4100 });
   await until(() => printed.length);
-  expectPrinted('[LoopSDK] Failed to revoke canceled connect ticket. TypeError');
+  expectPrinted('[LoopSDK] Failed to withdraw a connect ticket. TypeError');
 });
 
 test('an error is described by its name, code and stack frames in every browser', () => {

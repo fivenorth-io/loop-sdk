@@ -1,3 +1,4 @@
+import type { NoLinkReason } from "./connect-links";
 import styles from "./styles/connect-modal.css" with { type: "text" };
 import { renderConnectQrImage, renderConnectQrSvg } from "./connect-qr";
 import { svgElement } from "./svg";
@@ -20,11 +21,18 @@ const LOOP_MARK_PATHS = [
 export interface ConnectModalOptions {
 	urls: string[];
 	onContinueInBrowser: (url: string) => void;
+	/** The user wants a new link for one that expired. */
+	onRefresh: () => void;
 	onDismiss: () => void;
 }
 
 export interface ConnectModalHandle {
 	close: () => void;
+	/** Puts a new link into the open modal. */
+	show: (urls: string[]) => void;
+	/** Takes the link out of the open modal until there is a new one. */
+	expire: (reason: NoLinkReason) => void;
+	isInPage: () => boolean;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -86,26 +94,51 @@ function buildLoopMark(): HTMLElement {
 
 interface ScanTile {
 	tile: HTMLElement;
-	/** Shows the QR code and hostname for `url`. */
-	show: (url: string) => void;
+	/** Holds the QR code, or the refresh button in its place. */
+	qrFrame: HTMLElement;
+	refreshButton: HTMLButtonElement;
+	/** Shows the QR code and hostname for `url`, or a button for a new link in place of the QR code. */
+	show: (url: string, noLink: NoLinkReason | null) => void;
 }
 
-function buildScanTile(): ScanTile {
+function buildScanTile(onRefresh: () => void): ScanTile {
 	const tile = el("div", "tile");
-	const text = el("p", "scan-text", "Scan the QR code to sign in from your phone.");
+	const text = el("p", "scan-text");
+	text.setAttribute("role", "status");
 	const qrFrame = el("figure", "qr");
+	qrFrame.tabIndex = -1;
 	const host = el("p", "host");
 	tile.append(el("div", "glow"), text, qrFrame, host);
 
-	const show = (url: string) => {
+	const refreshButton = button("primary");
+	refreshButton.addEventListener("click", onRefresh);
+
+	// A screen reader says it again when it is set again.
+	const say = (message: string) => {
+		if (text.textContent !== message) text.textContent = message;
+	};
+
+	const show = (url: string, noLink: NoLinkReason | null) => {
+		host.textContent = hostnameOf(url);
+		if (noLink) {
+			const isWaiting = noLink === "waiting";
+			say(noLink === "failed" ? "Couldn't load a new QR code. Try again." : "This QR code has expired.");
+			refreshButton.textContent = isWaiting ? "Refreshing..." : "Refresh QR code";
+			refreshButton.setAttribute("aria-disabled", String(isWaiting));
+			// Moving it would drop the keyboard focus.
+			if (refreshButton.parentNode !== qrFrame) qrFrame.replaceChildren(refreshButton);
+			qrFrame.hidden = false;
+			text.hidden = false;
+			return;
+		}
 		const qr = renderConnectQrSvg(url, QR_PIXEL_SIZE);
+		say("Scan the QR code to sign in from your phone.");
 		qrFrame.replaceChildren(...(qr ? [qr, buildLoopMark()] : []));
 		qrFrame.hidden = qr === null;
 		text.hidden = qr === null;
-		host.textContent = hostnameOf(url);
 	};
 
-	return { tile, show };
+	return { tile, qrFrame, refreshButton, show };
 }
 
 function buildSeparator(): HTMLElement {
@@ -134,6 +167,7 @@ function attachStyles(shadow: ShadowRoot): void {
 export function openConnectModal({
 	urls,
 	onContinueInBrowser,
+	onRefresh,
 	onDismiss,
 }: ConnectModalOptions): ConnectModalHandle | null {
 	const [primaryUrl, secondaryUrl] = urls;
@@ -164,17 +198,26 @@ export function openConnectModal({
 		onDismiss();
 	};
 
+	const isInPage = () => host.isConnected;
+
 	const body = el("div", "body");
-	const { tile, show } = buildScanTile();
+	const { tile, qrFrame, refreshButton, show } = buildScanTile(onRefresh);
 	const continueButton = button("primary", "Continue in this browser");
 
-	let activeUrl = primaryUrl;
-	const showUrl = (url: string) => {
-		activeUrl = url;
-		show(url);
+	let currentUrls = urls;
+	let isOldWallet = false;
+	let noLink: NoLinkReason | null = null;
+	const activeUrl = () => currentUrls[isOldWallet ? 1 : 0]!;
+	const update = () => {
+		const { activeElement } = shadow;
+		show(activeUrl(), noLink);
+		continueButton.disabled = noLink !== null;
+		// A button that is disabled or taken out drops the keyboard focus.
+		if (noLink && activeElement === continueButton) refreshButton.focus();
+		if (!noLink && activeElement === refreshButton) qrFrame.focus();
 	};
-	continueButton.addEventListener("click", () => onContinueInBrowser(activeUrl));
-	showUrl(primaryUrl);
+	continueButton.addEventListener("click", () => onContinueInBrowser(activeUrl()));
+	update();
 
 	body.append(
 		el("p", "description", "Choose how you want to continue."),
@@ -186,9 +229,9 @@ export function openConnectModal({
 	if (secondaryUrl) {
 		const switchLink = button("switch", "Using the old wallet?");
 		switchLink.addEventListener("click", () => {
-			const isShowingSecondary = activeUrl === secondaryUrl;
-			showUrl(isShowingSecondary ? primaryUrl : secondaryUrl);
-			switchLink.textContent = isShowingSecondary ? "Using the old wallet?" : "Back to new wallet";
+			isOldWallet = !isOldWallet;
+			update();
+			switchLink.textContent = isOldWallet ? "Back to new wallet" : "Using the old wallet?";
 		});
 		body.appendChild(switchLink);
 	}
@@ -219,15 +262,29 @@ export function openConnectModal({
 	// Those that draw their own window copy the QR code from an image in the host.
 	if (isHiddenByPage(host)) {
 		host.style.display = "none";
-		host.appendChild(renderConnectQrImage(primaryUrl));
-		return { close };
+		const image = renderConnectQrImage(primaryUrl);
+		host.appendChild(image);
+		return { close, isInPage, show: ([url]) => renderConnectQrImage(url!, image), expire() {} };
 	}
 
 	// Otherwise the host opts out of the page's styles so unrelated rules cannot hide it.
 	host.style.cssText = HOST_STYLE;
 	dialog.showModal();
 
-	return { close };
+	return {
+		close,
+		isInPage,
+		show(newUrls) {
+			currentUrls = newUrls;
+			noLink = null;
+			update();
+		},
+		expire(reason) {
+			if (reason === noLink) return;
+			noLink = reason;
+			update();
+		},
+	};
 }
 
 function isHiddenByPage(host: HTMLElement): boolean {

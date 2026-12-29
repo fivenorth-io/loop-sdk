@@ -63,6 +63,7 @@ loop.init({
 | `onAccept(provider)` | Called when the user approves connection |
 | `onReject()` | Called when the user rejects connection or closes the connect modal |
 | `onTransactionUpdate(payload)` | Called when a transaction update is finalized (includes `update_id` and optional `update_data`) |
+| `onConnectUrls(urls)` | Optional. Called with each new link, for a dApp with its [own connect window](#your-own-connect-window) |
 
 ### Options
 
@@ -89,7 +90,7 @@ loop.connect();
 
 `redirectUrl` and `openMode` are read from the `options` in `init()`.
 
-This opens a QR modal for the user to scan with their Loop wallet.
+This opens a QR modal for the user to scan with their Loop wallet. The modal replaces its link before it expires. After about ten minutes it stops and shows a button for a new QR code. Closing the modal or calling `loop.logout()` ends the link.
 
 If you set `requestSigningMode` to `'popup'` (or `'tab'`), the SDK will also open the wallet dashboard for signing/transaction requests. Wallet UI normally controls completion/close behavior. The SDK closes the popup/tab when a request is rejected with `APPROVAL_UNAVAILABLE`, provided no other request is still pending in that window.
 
@@ -103,6 +104,21 @@ A common pattern is if user already connect, approved the connection, and have a
 ```
 await loop.autoConnect()
 ```
+
+### Your own connect window
+
+You can hide the connect modal with `display: none`, `visibility: hidden` or `opacity: 0` on `#loop-sdk-connect-overlay` and show your own window. `onConnectUrls` gives it the link:
+
+```javascript
+loop.init({
+    // ...
+    onConnectUrls: ([url]) => showInMyWindow(url),
+});
+```
+
+`connect()` calls it with the first link and again each time it replaces the link, for about ten minutes. A user who opened the old link can still approve it until it expires. To go on after that, call `connect()` again.
+
+Call `loop.logout()` when the user closes your window. It ends the link.
 
 ---
 
@@ -340,6 +356,7 @@ When called, the SDK:
     `/.connect/?ticketId=xxxx`
 4. Opens the connection flow (QR, popup, or new tab).
 5. Opens a WebSocket to wait for approve/reject.
+6. Replaces the ticket before it expires, for about ten minutes.
 
 If a valid session is already cached, the SDK may skip the QR step and reconnect automatically.
 
