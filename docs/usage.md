@@ -105,6 +105,8 @@ A common pattern is if user already connect, approved the connection, and have a
 await loop.autoConnect()
 ```
 
+If the backend can't be reached, `autoConnect()` rejects and the session stays. Call it again, or `loop.connect()`, and the SDK checks the session again.
+
 ### Your own connect window
 
 You can hide the connect modal with `display: none`, `visibility: hidden` or `opacity: 0` on `#loop-sdk-connect-overlay` and show your own window. `onConnectUrls` gives it the link:

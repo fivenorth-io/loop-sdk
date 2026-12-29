@@ -147,7 +147,9 @@ class LoopSDK {
 				const token = this.session.authToken ?? this.session.ticketAuthToken;
 				// A link that still waits ends below, also without a connection.
 				if (ticketId && token && !this.links) await connection.disconnect(ticketId, token);
-				if (connection === this.connection) this.clearLocalSession();
+				if (connection !== this.connection) return;
+				this.logouts++;
+				this.clearLocalSession();
 			},
 			account: async () => {
 				checkConnection();
@@ -229,7 +231,7 @@ class LoopSDK {
 	// if the session is valid, set the session object and return it
 	// otherwise, clear the session storage and initialize a new session
 	private async loadSessionInfo(connection: Connection): Promise<void> {
-		if (this.session) {
+		if (this.session && !this.session.isPreAuthorized()) {
 			// session already loaded, no need to reload again
 			return;
 		}
@@ -316,13 +318,14 @@ class LoopSDK {
 				email: this.session!.email!,
 				hooks: this.createProviderHooks(),
 			});
-			this.notifyCip103Session();
-			this.onAccept?.(this.provider);
+			// onAccept can already send a request.
 			this.connection.connectWebSocket(
 				this.session!.ticketId!,
 				this.session!.ticketAuthToken,
 				this.handleWebSocketMessage.bind(this, this.session!.ticketId!),
 			);
+			this.notifyCip103Session();
+			this.onAccept?.(this.provider);
 			return Promise.resolve();
 		}
 	}
@@ -662,6 +665,8 @@ class LoopSDK {
 
 	logout() {
 		this.logouts++;
+		// Before the first connect the session is only stored.
+		if (this.connection) this.session ??= SessionInfo.fromStorage();
 		this.endSession();
 	}
 
@@ -687,7 +692,8 @@ class LoopSDK {
 	}
 
 	private createProviderHooks(): ProviderHooks {
-		const { connection } = this;
+		const { connection, logouts } = this;
+		const ticketId = this.session?.ticketId;
 		const pendingWindows = new Map<Window, number>();
 		return {
 			onRequestStart: () => {
@@ -711,8 +717,9 @@ class LoopSDK {
 			},
 			onTransactionUpdate: this.onTransactionUpdate ?? undefined,
 			onSessionInvalid: () => {
-				// The page can still hold a provider of the old network.
-				if (connection === this.connection) this.invalidateLocalSession();
+				// The page can still hold a provider of the old network or from before a logout(), or have a new link by now.
+				if (connection !== this.connection || logouts !== this.logouts) return;
+				if ((this.session?.ticketId ?? ticketId) === ticketId) this.invalidateLocalSession();
 			},
 		};
 	}

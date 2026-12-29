@@ -115,7 +115,7 @@ loop.init({
 Starts the Loop Connect flow.
 
 This will:
-1. Validate or clear cached session.
+1. Validate or clear cached session. If the backend gives no answer, `connect()` rejects and keeps the session.
 2. Request a connection ticket from backend. 
 3. Open the wallet UI (popup/tab).
 4. Open a websocket waiting for approval or rejection.
@@ -134,11 +134,13 @@ Returns the links that open the current ticket, first the one for the wallet and
 
 Automatically connect to the wallet and sign user in if an previous sessionis still valid. This flow will happen sitenly and won't show the QR code if user has not login yet. Therefore, this is ideal to run on pageload without disruping the dapp UI/UX.
 
+If the backend gives no answer, for example without a network, it rejects and keeps the session. The next `autoConnect()` or `connect()` checks it again.
+
 ---
 
 ### `loop.logout()`
 
-Disconnects the active Connect ticket when possible, also one that nobody has approved yet, clears cached session (localStorage), and resets internal state.
+Disconnects the active Connect ticket when possible, also one that nobody has approved yet, clears cached session (localStorage), and resets internal state. It works any time after `init()`, also before `autoConnect()`.
 
 ---
 
@@ -349,7 +351,7 @@ type ProviderHooks = {
 };
 ```
 
-`onSessionInvalid` is used internally to clear cached Connect state when a WebSocket session can no longer be reconnected or the backend invalidates the ticket. It is not passed through `loop.init()`.
+`onSessionInvalid` is used internally to clear cached Connect state when a request can't open the WebSocket again and the backend says that the session is over. It is not passed through `loop.init()`.
 
 ---
 
@@ -449,7 +451,7 @@ Before reconnecting, SDK verifies session via:
 GET /api/v1/profile
 ```
 
-If invalid, -> session cache is cleared automatically.
+If invalid, -> session cache is cleared automatically. Without an answer it stays.
 
 ---
 

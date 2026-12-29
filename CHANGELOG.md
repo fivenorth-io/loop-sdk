@@ -12,6 +12,10 @@
 - **init:** `onConnectUrls(urls)` gives a dApp with its own connect window each new link. The [usage guide](https://docs.fivenorth.io/loop-sdk/usage/#your-own-connect-window) shows how.
 - **connect:** `connect()` waits for the check of the stored session and uses its answer. Before, a press during the check could leave the dApp connected with requests that never reached the wallet. A page that still has such a session starts disconnected and connects again.
 - **init:** `init()` with another network ends the link or session of the old one. With the same network it keeps them.
+- **session:** a request that can't open the socket again ends the session only when the backend says it is over. Before, a short network outage disconnected the user.
+- **session:** requests sent in `onAccept` wait for the socket and reach the wallet also when the stored session comes back. Before, they failed and ended the session.
+- **session:** when the check of the stored session gets no answer, `connect()`, `autoConnect()` and the CIP-0103 calls fail and the next one checks it again. Before, `connect()` made a new link and stored it over the session, and the CIP-0103 calls said not connected.
+- **logout:** `logout()` right after `init()` ends the stored session. Before, the next `autoConnect()` connected the user again.
 - **keys:** quantum-resistant (ML-DSA-65) wallet accounts. `provider.key_scheme` is `'ed25519'` or `'ml-dsa-65'`, told by the size of `provider.public_key`; the CIP-0103 account carries `keyScheme` when the wallet sends it. A message signature of an ML-DSA-65 account is a 3309-byte ML-DSA-65 signature: the [usage guide](https://docs.fivenorth.io/loop-sdk/usage/#sign-a-message) shows how to verify either kind.
 - **server-sdk:** `loop.init({ privateKey })` takes an ML-DSA-65 wallet key as the wallet exports it (`mldsa65:` and 64 hex characters) and signs with ML-DSA-65; `getSigner().getKeyScheme()` says which. Ed25519 keys work as before. `@noble/post-quantum` is bundled into the server build.
 
