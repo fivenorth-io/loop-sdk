@@ -21,7 +21,7 @@ import { Cip103Provider } from "./cip103/provider";
 import { Cip103ProviderRpcError } from "./cip103/errors";
 
 class LoopSDK {
-	private version: string = "0.18.0";
+	private version: string = "0.19.0";
 
 	private appName: string = "Unknown";
 	private connection: Connection | null = null;
