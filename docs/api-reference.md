@@ -102,7 +102,7 @@ loop.init({
 #### Notes
 - A second `init()` with the same network keeps the link or session. With another network it ends them, and the user connects again.
 - `onAccept(provider)` is called when user approves via wallet.
-- `onReject()` is called when user rejects, in the wallet or by closing the connect modal.
+- `onReject()` is called when user rejects, in the wallet or by closing the connect modal. It is also called when the wallet ends the session, or when a request finds that it is over.
 - `onTransactionUpdate(payload)` reports transaction results with `command_id` and, when available, `submission_id`. On success it also includes `update_id` and `update_data` (ledger transaction tree); on failure it includes `status: "failed"` and `error.error_message`.
 - `onConnectUrls(urls)` is for a site with its [own connect window](usage.md#your-own-connect-window). It is called with what `loop.getConnectUrls()` returns, each time there is a new link.
 - `openMode` and `redirectUrl` configure connection UI behavior.
@@ -115,8 +115,8 @@ loop.init({
 Starts the Loop Connect flow.
 
 This will:
-1. Validate or clear cached session. If the backend gives no answer, `connect()` rejects and keeps the session.
-2. Request a connection ticket from backend. 
+1. Validate or clear cached session, also one that another tab of the site has stored since. If the backend gives no answer within ten seconds, `connect()` rejects and keeps the session.
+2. Request a connection ticket from backend, with the same limit.
 3. Open the wallet UI (popup/tab).
 4. Open a websocket waiting for approval or rejection.
 5. Replace the ticket before it expires, for about ten minutes.
@@ -134,24 +134,13 @@ Returns the links that open the current ticket, first the one for the wallet and
 
 Automatically connect to the wallet and sign user in if an previous sessionis still valid. This flow will happen sitenly and won't show the QR code if user has not login yet. Therefore, this is ideal to run on pageload without disruping the dapp UI/UX.
 
-If the backend gives no answer, for example without a network, it rejects and keeps the session. The next `autoConnect()` or `connect()` checks it again.
+If the backend gives no answer within ten seconds, or there is no network, it rejects and keeps the session. The next `autoConnect()` or `connect()` checks it again.
 
 ---
 
 ### `loop.logout()`
 
-Disconnects the active Connect ticket when possible, also one that nobody has approved yet, clears cached session (localStorage), and resets internal state. It works any time after `init()`, also before `autoConnect()`.
-
----
-
-### `loop.verifySession()`
-
-Verifies the current cached session with the Loop backend and returns the latest account information.
-
-```ts
-const session = await loop.verifySession();
-// session is either null or an object with the current account info
-```
+Disconnects the active Connect ticket when possible, also one that nobody has approved yet, clears the cached session of the whole site (localStorage), and resets internal state. It works any time after `init()`, also before `autoConnect()`.
 
 ---
 
@@ -427,14 +416,14 @@ type ActiveContract = {
 ### 2. Connect Flow
 
 1. Validates or clears cached session
-2. Requests a ticket (`POST /api/v1/.connect/ticket`)
+2. Requests a ticket (`POST /api/v1/.connect/pair/tickets`)
 3. Opens wallet using:
     ```
-    /api/v1/.connect/?ticketId=xxxx
+    /.connect/?ticketId=xxxx
     ```
 4. Opens websocket:
     ```
-    ws://.../.connect/pair/ws/:ticketId
+    wss://.../api/v1/.connect/pair/ws/:ticketId
     ```
 5. Requests the next ticket before this one expires, and listens to both until it does
 
@@ -448,7 +437,7 @@ type ActiveContract = {
 Before reconnecting, SDK verifies session via:
 
 ```
-GET /api/v1/profile
+GET /api/v1/.connect/pair/account
 ```
 
 If invalid, -> session cache is cleared automatically. Without an answer it stays.

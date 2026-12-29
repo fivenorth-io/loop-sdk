@@ -304,9 +304,10 @@ export class Provider {
 
     // A socket also fails without a network, and then this can hang too.
     private isSessionOver(): Promise<boolean> {
-        const isOver = this.connection.verifySession(this.auth_token)
+        const request = new AbortController();
+        setTimeout(() => request.abort(), 5_000);
+        return this.connection.verifySession(this.auth_token, request.signal)
             .then(() => false, error => error instanceof UnauthorizedError);
-        return Promise.race([isOver, new Promise<boolean>(resolve => setTimeout(resolve, 5_000, false))]);
     }
 
     private sendRequest(

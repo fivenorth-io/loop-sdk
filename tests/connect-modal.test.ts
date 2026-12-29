@@ -1,4 +1,4 @@
-import { expect, mock, test } from 'bun:test';
+import { afterEach, expect, mock, test } from 'bun:test';
 
 type ModalOptions = { onDismiss: () => void };
 let modal: ModalOptions | undefined;
@@ -12,6 +12,9 @@ const { loop } = await import('../src/index');
 const { Connection } = await import('../src/connection');
 const { SessionInfo } = await import('../src/session');
 const sdk = loop as any;
+
+const originalLocalStorage = globalThis.localStorage;
+afterEach(() => { globalThis.localStorage = originalLocalStorage; });
 
 test('closing the connect modal clears the session and calls onReject', () => {
   let resets = 0;
@@ -67,8 +70,7 @@ test('connecting again while the first link waits listens to the new link', asyn
   const closed: string[] = [];
   const withdrawn: string[] = [];
   let tickets = 0;
-  session.save = () => {};
-  session.reset = () => {};
+  globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} } as unknown as Storage;
   Object.assign(connection, {
     getTicket: async () => ({ ticket_id: `ticket-${++tickets}`, auth_token: 'auth' }),
     disconnect: async (ticketId: string) => { withdrawn.push(ticketId); },

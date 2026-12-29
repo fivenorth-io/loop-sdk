@@ -1,7 +1,7 @@
 import { Connection } from "./connection";
 import { ConnectLinks } from "./connect-links";
 import { openConnectModal, type ConnectModalHandle } from "./connect-modal";
-import { extractErrorCode, isUnauthCode, UnauthorizedError } from "./errors";
+import { extractErrorCode, isUnauthCode, RequestTimeoutError, UnauthorizedError } from "./errors";
 import type { ProviderHooks } from "./provider";
 import { generateRequestId, Provider } from "./provider";
 import { describeError, describeMessage } from "./log";
@@ -19,6 +19,19 @@ import { LoopWallet } from "./wallet";
 import { createLoopCip103Provider, type LoopCip103Options } from "./cip103/loop-adapter";
 import { Cip103Provider } from "./cip103/provider";
 import { Cip103ProviderRpcError } from "./cip103/errors";
+
+const ANSWER_LIMIT_MS = 10_000;
+
+/** The backend can take a request and never answer. */
+function inTime<T>(ask: (signal: AbortSignal) => Promise<T>): Promise<T> {
+	const request = new AbortController();
+	const limit = new Promise<never>((_, reject) => setTimeout(() => {
+		reject(new RequestTimeoutError(ANSWER_LIMIT_MS));
+		// The browser can hold the next one back until this one is over.
+		request.abort();
+	}, ANSWER_LIMIT_MS));
+	return Promise.race([ask(request.signal), limit]);
+}
 
 class LoopSDK {
 	private version: string = "0.19.0";
@@ -45,6 +58,8 @@ class LoopSDK {
 	private cip103Epoch = 0;
 	// The page's own ones and closed modals. An old session that the SDK ends isn't a logout.
 	private logouts = 0;
+	// A logout ends the stored session also when it's another tab's.
+	private isLoggingOut = false;
 	public wallet: Wallet;
 
 	constructor() {
@@ -145,18 +160,23 @@ class LoopSDK {
 				this.cip103RejectConnect?.(new Cip103ProviderRpcError(4100, "Connection canceled by disconnect"));
 				const ticketId = this.session.ticketId;
 				const token = this.session.authToken ?? this.session.ticketAuthToken;
-				// A link that still waits ends below, also without a connection.
-				if (ticketId && token && !this.links) await connection.disconnect(ticketId, token);
-				if (connection !== this.connection) return;
-				this.logouts++;
-				this.clearLocalSession();
+				this.isLoggingOut = true;
+				try {
+					// A link that still waits ends below, also without a connection.
+					if (ticketId && token && !this.links) await connection.disconnect(ticketId, token);
+					if (connection !== this.connection) return;
+					this.logouts++;
+					this.clearLocalSession();
+				} finally {
+					this.isLoggingOut = false;
+				}
 			},
 			account: async () => {
 				checkConnection();
 				const provider = this.provider;
 				if (!provider || !this.session?.isAuthorized()) return null;
 				try {
-					const account = await provider.getAccount();
+					const account = await inTime((signal) => connection.verifySession(provider.getAuthToken(), signal));
 					if (provider !== this.provider) throw new Cip103ProviderRpcError(4100, "Session changed during account verification");
 					if (account.party_id !== provider.party_id || account.public_key !== provider.public_key) {
 						this.clearLocalSession();
@@ -246,9 +266,7 @@ class LoopSDK {
 
 		try {
 			// when authorized, authToken is always defined
-			const verifiedAccount = await connection.verifySession(
-				this.session.authToken!,
-			);
+			const verifiedAccount = await inTime((signal) => connection.verifySession(this.session!.authToken!, signal));
 			if (connection !== this.connection) return;
 			if (
 				!verifiedAccount ||
@@ -336,7 +354,7 @@ class LoopSDK {
 	}
 
 	// Goes on with the new network after an init(), unless the page gave up.
-	private async startConnect(isOver: () => boolean): Promise<ConnectLinks | null> {
+	private async startConnect(isOver: () => boolean, looksLeft = 3): Promise<ConnectLinks | null> {
 		if (!this.connection) {
 			throw new Error("SDK not initialized. Call init() first.");
 		}
@@ -358,13 +376,23 @@ class LoopSDK {
 			return null;
 		}
 
+		// Another tab can have connected since. A session that can't be removed isn't looked at forever.
+		if (looksLeft > 0 && SessionInfo.fromStorage().isPreAuthorized()) {
+			// A second connect() can be checking that session already.
+			if (!this.restoring) {
+				this.closeConnect();
+				this.session = null;
+			}
+			return this.startConnect(isOver, looksLeft - 1);
+		}
+
 		try {
 			if (!this.session.sessionId) {
 				throw new Error("Session ID is required to create a connect ticket.");
 			}
-			const getTicket = () => connection.getTicket(this.appName, this.session!.sessionId!, this.version);
+			const getTicket = (signal?: AbortSignal) => connection.getTicket(this.appName, this.session!.sessionId!, this.version, signal);
 			const since = Date.now();
-			const ticket = await getTicket();
+			const ticket = await inTime(getTicket);
 			const { ticket_id: ticketId, auth_token: ticketAuthToken } = ticket;
 			if (this.cip103Provider && epoch !== this.cip103Epoch) {
 				// A disconnect may finish while ticket creation is still in flight.
@@ -376,6 +404,10 @@ class LoopSDK {
 				void connection.withdrawTicket(ticketId, ticketAuthToken);
 				if (connection !== this.connection) return this.startConnect(isOver);
 				return null;
+			}
+			if (this.restoring || (looksLeft > 0 && SessionInfo.fromStorage().isPreAuthorized())) {
+				void connection.withdrawTicket(ticketId, ticketAuthToken);
+				return this.startConnect(isOver, looksLeft);
 			}
 			this.session.setTicketId(ticketId, ticketAuthToken);
 
@@ -652,7 +684,7 @@ class LoopSDK {
 		this.cip103Epoch++;
 		this.cip103RejectConnect?.(new Cip103ProviderRpcError(4100, "Wallet session ended"));
 		if (this.cip103Provider) this.provider?.rejectPendingRequests("SESSION_EXPIRED", "Wallet session ended");
-		this.session?.reset();
+		this.session?.reset(this.isLoggingOut);
 		this.provider = null;
 		this.closeConnect();
 		this.notifyCip103Session();
@@ -667,7 +699,9 @@ class LoopSDK {
 		this.logouts++;
 		// Before the first connect the session is only stored.
 		if (this.connection) this.session ??= SessionInfo.fromStorage();
+		this.isLoggingOut = true;
 		this.endSession();
+		this.isLoggingOut = false;
 	}
 
 	private endSession() {

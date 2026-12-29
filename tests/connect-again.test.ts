@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { RequestTimeoutError } from '../src/errors';
 import { loop } from '../src/index';
 import type { Provider } from '../src/provider';
 
@@ -13,7 +14,7 @@ const names = ['document', 'fetch', 'localStorage', 'setInterval', 'setTimeout',
 const originals = Object.fromEntries(names.map(name => [name, page[name]]));
 const timers: Timer[] = [];
 
-type Request = { url: string; token?: string; answer: (body: object, status?: number) => Promise<void>; fail: () => Promise<void> };
+type Request = { url: string; token?: string; keepalive?: boolean; signal?: AbortSignal | null; answer: (body: object, status?: number) => Promise<void>; fail: () => Promise<void> };
 let requests: Request[];
 let sockets: FakeSocket[];
 let accepted: Provider[];
@@ -61,9 +62,12 @@ beforeEach(() => {
   Object.assign(globalThis, {
     document: {},
     fetch: (url: string, options?: RequestInit) => new Promise<Response>((resolve, reject) => {
+      options?.signal?.addEventListener('abort', () => reject(options.signal!.reason));
       requests.push({
         url,
         token: (options?.headers as any)?.Authorization?.slice('Bearer '.length),
+        keepalive: options?.keepalive,
+        signal: options?.signal,
         answer: (body, status = 200) => { resolve(Response.json(body, { status })); return settle(); },
         fail: () => { reject(new TypeError('Failed to fetch')); return settle(); },
       });
@@ -74,6 +78,7 @@ beforeEach(() => {
       removeItem: () => { stored = null; },
     },
     setInterval: (run: () => void, ms: number) => { const timer = originals.setInterval(run, ms); timers.push(timer); return timer; },
+    setTimeout: (run: () => void, ms: number) => { const timer = originals.setTimeout(run, ms); timers.push(timer); return timer; },
     WebSocket: FakeSocket,
     window: Object.assign(new EventTarget(), { open: () => null }),
   });
@@ -550,15 +555,56 @@ test('requests at the same time open the socket again once', async () => {
   expect(rejected).toBe(0);
 });
 
+/** The timers of the SDK, which run when the test says so. */
+function holdTimers() {
+  const waits: [() => void, number][] = [];
+  page.setTimeout = (run: () => void, ms: number) => { waits.push([run, ms]); };
+  return waits;
+}
+
 test('a request that cannot open the socket waits five seconds for the backend', async () => {
   await openSession();
-  const waits: [() => void, number][] = [];
-  page.setTimeout = (run: (value: unknown) => void, ms: number, value: unknown) => { waits.push([() => run(value), ms]); };
+  const waits = holdTimers();
   const asking = ask(accepted[0]!);
   await settle();
   expect(waits.map(([, ms]) => ms)).toEqual([5000]);
   waits[0]![0]();
   expect(await soon(asking)).toBe('Failed to reconnect to ticket server.');
+  expect(rejected).toBe(0);
+  expect(JSON.parse(stored!)).toMatchObject(SESSION);
+});
+
+test.each([
+  ['the check of the stored session', SESSION, '/pair/account'],
+  ['the request for the link', undefined, '/pair/tickets'],
+])('connect() waits ten seconds for %s and can be called again', async (_, session, path) => {
+  const sdk = openPage(session);
+  const waits = holdTimers();
+  const connecting = sdk.connect().catch(error => error);
+  await settle();
+  expect(waits.map(([, ms]) => ms)).toEqual([10_000]);
+  waits[0]![0]();
+  expect(await soon(connecting)).toBeInstanceOf(RequestTimeoutError);
+  expect(last(path).signal!.aborted).toBeTrue();
+  expect(stored).toBe(session ? JSON.stringify(session) : null);
+  const again = sdk.connect();
+  await settle();
+  await last(path).answer(session ? account : ticket(1));
+  await soon(again);
+  expect(accepted).toHaveLength(session ? 1 : 0);
+  if (!session) expect(links[0]).toContain('ticket-1');
+});
+
+test('the CIP-103 calls wait ten seconds for the account and keep the session', async () => {
+  const sdk = await openSession();
+  const waits = holdTimers();
+  const asking = sdk.getCip103Provider().request({ method: 'status' }).catch(error => error);
+  await settle();
+  expect(asked('/pair/account')).toHaveLength(2);
+  expect(waits.map(([, ms]) => ms)).toEqual([10_000]);
+  waits[0]![0]();
+  expect(await soon(asking)).toMatchObject({ code: -32002 });
+  expect(last('/pair/account').signal!.aborted).toBeTrue();
   expect(rejected).toBe(0);
   expect(JSON.parse(stored!)).toMatchObject(SESSION);
 });
@@ -696,7 +742,7 @@ test.each([
   const sdk = openPage(SESSION);
   await before(sdk);
   sdk.logout();
-  expect(last('/disconnect')).toMatchObject({ url: `${LOCAL}/api/v1/.connect/tickets/ticket-0/disconnect`, token: 'token-0' });
+  expect(last('/disconnect')).toMatchObject({ url: `${LOCAL}/api/v1/.connect/tickets/ticket-0/disconnect`, token: 'token-0', keepalive: true });
   expect(stored).toBeNull();
   requests = [];
   await soon(sdk.autoConnect());

@@ -71,8 +71,9 @@ export class SessionInfo  {
   }
 
 
-  reset(): void {
-    localStorage.removeItem(STORAGE_KEY_LOOP_CONNECT);
+  reset(isLogout = false): void {
+    // Another tab can have stored its own session by now.
+    if (isLogout || SessionInfo.storedToken() === this.authToken) localStorage.removeItem(STORAGE_KEY_LOOP_CONNECT);
 
     this.sessionId = generateRequestId();
 
@@ -112,6 +113,14 @@ export class SessionInfo  {
     }
 
     return session;
+  }
+
+  private static storedToken(): string | undefined {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEY_LOOP_CONNECT) ?? '{}').authToken;
+    } catch {
+      return undefined;
+    }
   }
 
   private toJson(): string {

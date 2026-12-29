@@ -7,7 +7,11 @@
 - **session:** a request that can't open the socket again ends the session only when the backend says it is over. Before, a short network outage disconnected the user.
 - **session:** requests sent in `onAccept` wait for the socket and reach the wallet also when the stored session comes back. Before, they failed and ended the session.
 - **session:** when the check of the stored session gets no answer, `connect()`, `autoConnect()` and the CIP-0103 calls fail and the next one checks it again. Before, `connect()` made a new link and stored it over the session, and the CIP-0103 calls said not connected.
+- **session:** `connect()` uses the session that another tab of the site has stored since. Before, it made a new link and stored it over that session.
+- **session:** closing the connect modal, a rejection or a session that ends leaves the stored session of another tab. Before, the user had to approve again there after a reload. `logout()` still ends the session of the whole site.
+- **session:** the check of the stored session, the request for the first link and the account check of the CIP-0103 calls stop after ten seconds without an answer. Before, `connect()` showed nothing.
 - **logout:** `logout()` right after `init()` ends the stored session. Before, the next `autoConnect()` connected the user again.
+- **logout:** the request that ends a session or a link is also sent when the user leaves the page right after it.
 
 ## 0.19.0
 Full Changelog: [v0.18.1...v0.19.0](https://github.com/fivenorth-io/loop-sdk/compare/v0.18.1...v0.19.0)
