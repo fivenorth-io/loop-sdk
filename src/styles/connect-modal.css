@@ -16,6 +16,7 @@
 	--loop-ghost-hover: #ffffff14;
 	--loop-ghost-pressed: #ffffff0a;
 	--loop-focus: #2a8475;
+	--loop-disabled-opacity: 0.5;
 	--loop-radius: 4px;
 	--loop-padding: 16px;
 	--loop-gap: 16px;
@@ -38,7 +39,13 @@ button {
 	cursor: pointer;
 }
 
-button:focus-visible {
+button:disabled {
+	opacity: var(--loop-disabled-opacity);
+	pointer-events: none;
+}
+
+button:focus-visible,
+.qr:focus-visible {
 	outline: 1px solid var(--loop-focus);
 	outline-offset: 2px;
 }
@@ -257,6 +264,12 @@ svg {
 
 .primary:active {
 	background: var(--loop-primary-pressed);
+}
+
+.primary[aria-disabled="true"] {
+	background: var(--loop-primary-pressed);
+	color: var(--loop-text-secondary);
+	cursor: default;
 }
 
 .switch {

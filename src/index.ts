@@ -1,4 +1,5 @@
 import { Connection } from "./connection";
+import { ConnectLinks } from "./connect-links";
 import { openConnectModal, type ConnectModalHandle } from "./connect-modal";
 import { extractErrorCode, isUnauthCode, UnauthorizedError } from "./errors";
 import type { ProviderHooks } from "./provider";
@@ -35,11 +36,15 @@ class LoopSDK {
 	private onAccept: ((provider: Provider) => void) | null = null;
 	private onReject: (() => void) | null = null;
 	private onTransactionUpdate: ((payload: RunTransactionResponse, message: any) => void) | null = null;
+	private onConnectUrls: ((urls: string[]) => void) | null = null;
+	private links: ConnectLinks | null = null;
 	private connectModal: ConnectModalHandle | null = null;
 	private cip103Provider: Cip103Provider | null = null;
 	private cip103SessionListeners = new Set<() => void>();
 	private cip103RejectConnect: ((error: Error) => void) | null = null;
 	private cip103Epoch = 0;
+	// The page's own ones and closed modals. An old session that the SDK ends isn't a logout.
+	private logouts = 0;
 	public wallet: Wallet;
 
 	constructor() {
@@ -55,6 +60,7 @@ class LoopSDK {
 		onAccept,
 		onReject,
 		onTransactionUpdate,
+		onConnectUrls,
 		options,
 	}: {
 		appName: string;
@@ -65,6 +71,8 @@ class LoopSDK {
 		onAccept?: (provider: Provider) => void;
 		onReject?: () => void;
 		onTransactionUpdate?: (payload: RunTransactionResponse, message: any) => void;
+		/** For a page with its own connect window. Called with what `getConnectUrls()` returns each time there is a new link. */
+		onConnectUrls?: (urls: string[]) => void;
 		options?: {
 			openMode?: "popup" | "tab";
 			requestSigningMode?: "popup" | "tab";
@@ -85,6 +93,7 @@ class LoopSDK {
 		this.onAccept = onAccept || null;
 		this.onReject = onReject || null;
 		this.onTransactionUpdate = onTransactionUpdate || null;
+		this.onConnectUrls = onConnectUrls || null;
 
 		const resolvedOptions = {
 			openMode: "popup" as "popup" | "tab",
@@ -107,7 +116,7 @@ class LoopSDK {
 		if (this.connection) {
 			// What is only stored can belong to the new network.
 			if (!this.provider) this.session = null;
-			this.logout();
+			this.endSession();
 			this.connection.forgetTicket();
 			this.restoring = null;
 		}
@@ -136,7 +145,8 @@ class LoopSDK {
 				this.cip103RejectConnect?.(new Cip103ProviderRpcError(4100, "Connection canceled by disconnect"));
 				const ticketId = this.session.ticketId;
 				const token = this.session.authToken ?? this.session.ticketAuthToken;
-				if (ticketId && token) await connection.disconnect(ticketId, token);
+				// A link that still waits ends below, also without a connection.
+				if (ticketId && token && !this.links) await connection.disconnect(ticketId, token);
 				if (connection === this.connection) this.clearLocalSession();
 			},
 			account: async () => {
@@ -185,6 +195,8 @@ class LoopSDK {
 
 	private connectForCip103(timeout: number): Promise<void> {
 		return new Promise((resolve, reject) => {
+			let links: ConnectLinks | null = null;
+			let isOver = false;
 			const cleanup = () => {
 				clearTimeout(timer);
 				this.cip103SessionListeners.delete(accepted);
@@ -194,10 +206,22 @@ class LoopSDK {
 			const accepted = () => {
 				if (this.provider && this.session?.isAuthorized()) { cleanup(); resolve(); }
 			};
-			const timer = setTimeout(() => failed(new Cip103ProviderRpcError(-32002, "Connection approval timed out")), timeout);
+			const timer = setTimeout(() => {
+				failed(new Cip103ProviderRpcError(-32002, "Connection approval timed out"));
+				isOver = true;
+				// The page gave up on this link only, another connect() can have its own by now.
+				if (!links || links !== this.links) return;
+				this.closeConnect();
+				// Not saved, another tab can have stored its session by now.
+				this.session!.ticketId = undefined;
+				this.session!.ticketAuthToken = undefined;
+			}, timeout);
 			this.cip103SessionListeners.add(accepted);
 			this.cip103RejectConnect = failed;
-			void this.connect().then(accepted, failed);
+			void this.startConnect(() => isOver).then((started) => {
+				links = started;
+				accepted();
+			}, failed);
 		});
 	}
 
@@ -231,7 +255,7 @@ class LoopSDK {
 				console.warn(
 					"[LoopSDK] Stored partyId does not match verified account. Clearing cached session.",
 				);
-				this.logout();
+				this.endSession();
 				return;
 			}
 
@@ -280,7 +304,7 @@ class LoopSDK {
 				console.warn(
 					"[LoopSDK] Stored session is missing ticket auth. Reconnect required.",
 				);
-				this.logout();
+				this.endSession();
 				return Promise.resolve();
 			}
 
@@ -304,6 +328,12 @@ class LoopSDK {
 	}
 
 	async connect(): Promise<void> {
+		const { logouts } = this;
+		await this.startConnect(() => logouts !== this.logouts);
+	}
+
+	// Goes on with the new network after an init(), unless the page gave up.
+	private async startConnect(isOver: () => boolean): Promise<ConnectLinks | null> {
 		if (!this.connection) {
 			throw new Error("SDK not initialized. Call init() first.");
 		}
@@ -312,7 +342,8 @@ class LoopSDK {
 		const epoch = this.cip103Epoch;
 		await this.autoConnect();
 		if (this.cip103Provider && epoch !== this.cip103Epoch) throw new Cip103ProviderRpcError(4100, "Session changed during connection");
-		if (connection !== this.connection) return this.connect();
+		if (isOver()) return null;
+		if (connection !== this.connection) return this.startConnect(isOver);
 
 		if (!this.session) {
 			throw new Error("No valid session found. The network connection maynot available or the backend is not reachable.");
@@ -321,51 +352,78 @@ class LoopSDK {
 		if (this.session.isAuthorized()) {
 			// if successfully connected from autoConnect, return early nothing we need to do
 			// if the auto connect attempt failed, we will proceed to the connect flow with qr code
-			return;
+			return null;
 		}
 
 		try {
 			if (!this.session.sessionId) {
 				throw new Error("Session ID is required to create a connect ticket.");
 			}
-			const { ticket_id: ticketId, auth_token: ticketAuthToken } = await connection.getTicket(
-				this.appName,
-				this.session.sessionId,
-				this.version,
-			);
+			const getTicket = () => connection.getTicket(this.appName, this.session!.sessionId!, this.version);
+			const since = Date.now();
+			const ticket = await getTicket();
+			const { ticket_id: ticketId, auth_token: ticketAuthToken } = ticket;
 			if (this.cip103Provider && epoch !== this.cip103Epoch) {
 				// A disconnect may finish while ticket creation is still in flight.
-				await connection.disconnect(ticketId, ticketAuthToken).catch(error => {
-					console.warn("[LoopSDK] Failed to revoke canceled connect ticket.", describeError(error));
-				});
+				await connection.withdrawTicket(ticketId, ticketAuthToken);
 				throw new Cip103ProviderRpcError(4100, "Session changed during connection");
 			}
-			if (connection !== this.connection) return this.connect();
 			// The wallet can approve the first link in the meantime.
-			if (this.session.isAuthorized()) return;
+			if (isOver() || connection !== this.connection || this.session.isAuthorized()) {
+				void connection.withdrawTicket(ticketId, ticketAuthToken);
+				if (connection !== this.connection) return this.startConnect(isOver);
+				return null;
+			}
 			this.session.setTicketId(ticketId, ticketAuthToken);
 
+			this.links?.end();
 			connection.closeWebSocket();
-			connection.connectWebSocket(ticketId, ticketAuthToken, this.handleWebSocketMessage.bind(this, ticketId));
+			this.links = new ConnectLinks(connection, {
+				getTicket,
+				onMessage: (id, event) => this.handleWebSocketMessage(id, event),
+				onRenew: (link) => {
+					// Not saved, another tab can have stored its session by now.
+					this.session!.ticketId = link.ticketId;
+					this.session!.ticketAuthToken = link.authToken;
+					this.connectModal?.show(this.getConnectUrls());
+					this.tellConnectUrls();
+				},
+				onNoLink: (reason) => this.connectModal?.expire(reason),
+				// Some pages close their own window by taking our element out.
+				isSeen: () => !document.hidden && (!!this.onConnectUrls || !!this.connectModal?.isInPage()),
+			});
+			this.links.add(ticket, since);
 
-			this.showQrCode(this.buildConnectUrls(ticketId));
+			this.showQrCode(this.getConnectUrls());
 		} catch (error) {
 			console.error("[LoopSDK] Failed to connect.", describeError(error));
 			throw error;
+		}
+		this.tellConnectUrls();
+		return this.links;
+	}
+
+	private tellConnectUrls() {
+		try {
+			this.onConnectUrls?.(this.getConnectUrls());
+		} catch (error) {
+			console.error("[LoopSDK] onConnectUrls failed.", describeError(error));
 		}
 	}
 
 	private handleWebSocketMessage(ticketId: string, event: MessageEvent) {
 		// A second socket of a link that ended can still be open.
-		if (ticketId !== this.session?.ticketId) return;
+		const isReplaced = ticketId !== this.session?.ticketId;
+		if (isReplaced && !this.links?.has(ticketId)) return;
 
 		const message = JSON.parse(event.data);
+		if (isReplaced && message.type !== MessageType.HANDSHAKE_ACCEPT && message.type !== MessageType.HANDSHAKE_REJECT) return;
 
 		const errCode = extractErrorCode(message);
 
 		if (isUnauthCode(errCode)) {
 			console.warn("[LoopSDK] Detected session invalidation:", describeMessage(message));
-			this.logout();
+			this.endSession();
 			return;
 		}
 
@@ -374,6 +432,7 @@ class LoopSDK {
 			console.log("[LoopSDK] Entering HANDSHAKE_ACCEPT flow");
 			const { partyId, publicKey, email, isFromOldDomain } = message.payload || {};
 
+			if (partyId && publicKey) this.useLink(ticketId);
 			const authToken = this.session?.ticketAuthToken;
 			if (authToken && partyId && publicKey) {
 				this.provider = new Provider({
@@ -400,8 +459,11 @@ class LoopSDK {
 					this.session!.save();
 
 					this.notifyCip103Session();
-					this.onAccept?.(this.provider);
-					this.hideQrCode();
+					try {
+						this.onAccept?.(this.provider);
+					} finally {
+						this.hideQrCode();
+					}
 
 					console.log("[LoopSDK] HANDSHAKE_ACCEPT: closing popup (if exists)");
 					this.popupWindow = null;
@@ -432,6 +494,22 @@ class LoopSDK {
 		} else if (this.provider) {
 			this.provider.handleResponse(message);
 		}
+	}
+
+	// The user can approve a link that isn't the one on screen any more.
+	private useLink(ticketId: string) {
+		const link = this.links?.take(ticketId);
+		if (link?.ws) {
+			this.session!.ticketId = ticketId;
+			this.session!.ticketAuthToken = link.authToken;
+			this.connection!.useWebSocket(link.ws, ticketId, link.authToken, link.onMessage);
+		}
+		this.endLinks();
+	}
+
+	private endLinks() {
+		this.links?.end();
+		this.links = null;
 	}
 
 	public getConnectUrl(isOldDomain?: boolean): string {
@@ -544,8 +622,10 @@ class LoopSDK {
 		this.connectModal = openConnectModal({
 			urls,
 			onContinueInBrowser: (url) => this.openWallet(url),
+			onRefresh: () => this.links?.refresh(),
 			onDismiss: () => {
 				this.connectModal = null;
+				this.logouts++;
 				// Closing the modal cancels the connection, the same as a rejection in the wallet.
 				this.cip103RejectConnect?.(new Cip103ProviderRpcError(4001, "Connection canceled by user"));
 				this.clearLocalSession();
@@ -559,14 +639,19 @@ class LoopSDK {
 		this.connectModal = null;
 	}
 
+	private closeConnect() {
+		this.connection?.closeWebSocket();
+		this.endLinks();
+		this.hideQrCode();
+	}
+
 	private clearLocalSession() {
 		this.cip103Epoch++;
 		this.cip103RejectConnect?.(new Cip103ProviderRpcError(4100, "Wallet session ended"));
 		if (this.cip103Provider) this.provider?.rejectPendingRequests("SESSION_EXPIRED", "Wallet session ended");
 		this.session?.reset();
 		this.provider = null;
-		this.connection?.closeWebSocket();
-		this.hideQrCode();
+		this.closeConnect();
 		this.notifyCip103Session();
 	}
 
@@ -576,6 +661,11 @@ class LoopSDK {
 	}
 
 	logout() {
+		this.logouts++;
+		this.endSession();
+	}
+
+	private endSession() {
 		const ticketId = this.session?.ticketId;
 		const authToken = this.session?.authToken;
 		if (ticketId && authToken) {

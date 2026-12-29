@@ -78,8 +78,7 @@ function dotPath(row: number, col: number): string {
 	return `M${cx - r} ${cy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
 }
 
-export function renderConnectQrImage(url: string): HTMLImageElement {
-	const image = document.createElement("img");
+export function renderConnectQrImage(url: string, image = document.createElement("img")): HTMLImageElement {
 	image.alt = "QR Code";
 	// The callback runs at once. A promise would be too late for a page that copies the image when the host shows up.
 	QRCode.toDataURL(url, { margin: 0 }, (error, dataUrl) => {

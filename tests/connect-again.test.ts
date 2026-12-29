@@ -9,8 +9,9 @@ const SESSION = {
 };
 
 const page = globalThis as any;
-const names = ['document', 'fetch', 'localStorage', 'WebSocket', 'window'];
+const names = ['document', 'fetch', 'localStorage', 'setInterval', 'WebSocket', 'window'];
 const originals = Object.fromEntries(names.map(name => [name, page[name]]));
+const timers: Timer[] = [];
 
 type Request = { url: string; token?: string; answer: (body: object, status?: number) => Promise<void>; fail: () => Promise<void> };
 let requests: Request[];
@@ -60,12 +61,16 @@ beforeEach(() => {
       setItem: (_: string, value: string) => { stored = value; },
       removeItem: () => { stored = null; },
     },
+    setInterval: (run: () => void, ms: number) => { const timer = originals.setInterval(run, ms); timers.push(timer); return timer; },
     WebSocket: FakeSocket,
     window: Object.assign(new EventTarget(), { open: () => null }),
   });
 });
 
-afterEach(() => { Object.assign(globalThis, originals); });
+afterEach(() => {
+  timers.splice(0).forEach(clearInterval);
+  Object.assign(globalThis, originals);
+});
 
 function init(sdk: typeof loop, network: 'local' | 'testnet' = 'local', walletUrl?: string) {
   sdk.init({ appName: 'Shop', network, walletUrl, onAccept: provider => { accepted.push(provider); }, onReject: () => { rejected++; } });
@@ -169,6 +174,19 @@ test('a stored session from before ticket tokens still ends at the wallet too', 
   await soon(restoring);
   expect(last('/disconnect').token).toBe('token-0');
   expect(accepted).toBeEmpty();
+});
+
+test.each([
+  ['of another account', { ...SESSION, partyId: 'bob::1220' }],
+  ['from before ticket tokens', { ...SESSION, ticketAuthToken: undefined }],
+])('connect() shows a link when the stored session is one %s', async (_, session) => {
+  const sdk = openPage(session);
+  const connecting = sdk.connect();
+  await settle();
+  await last('/pair/account').answer(account);
+  await last('/pair/tickets').answer(ticket(1));
+  await soon(connecting);
+  expect(links[0]).toContain('ticket-1');
 });
 
 test('a link that nobody approved is not a session after a reload', async () => {
@@ -394,4 +412,19 @@ test('connect() goes on with the new network when init() comes before its link',
   await soon(connecting);
   expect(links[0]).toStartWith('https://wallet.testnet.looptech.io/.connect/?ticketId=ticket-2');
   expect(sockets).toHaveLength(1);
+});
+
+test.each([
+  ['the check', SESSION, '/pair/account'],
+  ['the request for the link', undefined, '/pair/tickets'],
+])('logout() stops a connect() that went on with the new network after init() during %s', async (_, session, path) => {
+  const sdk = openPage(session);
+  const connecting = sdk.connect();
+  await settle();
+  init(sdk, 'testnet');
+  await last(path).answer(session ? account : ticket(1));
+  sdk.logout();
+  await (session ? last(path).answer({}, 401) : last(path).answer(ticket(2)));
+  await soon(connecting);
+  expect(links).toBeEmpty();
 });

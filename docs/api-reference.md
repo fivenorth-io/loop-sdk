@@ -95,6 +95,7 @@ loop.init({
     onAccept: (provider: Provider) => void,
     onReject: () => void,
     onTransactionUpdate?: (payload: RunTransactionResponse, message: any) => void,
+    onConnectUrls?: (urls: string[]) => void,
 });
 ```
 
@@ -103,6 +104,7 @@ loop.init({
 - `onAccept(provider)` is called when user approves via wallet.
 - `onReject()` is called when user rejects, in the wallet or by closing the connect modal.
 - `onTransactionUpdate(payload)` reports transaction results with `command_id` and, when available, `submission_id`. On success it also includes `update_id` and `update_data` (ledger transaction tree); on failure it includes `status: "failed"` and `error.error_message`.
+- `onConnectUrls(urls)` is for a site with its [own connect window](usage.md#your-own-connect-window). It is called with what `loop.getConnectUrls()` returns, each time there is a new link.
 - `openMode` and `redirectUrl` configure connection UI behavior.
 - `requestSigningMode` controls whether signing/transaction requests open the wallet dashboard automatically after you are connected (`'popup'` default or `'tab'`).
 
@@ -117,7 +119,14 @@ This will:
 2. Request a connection ticket from backend. 
 3. Open the wallet UI (popup/tab).
 4. Open a websocket waiting for approval or rejection.
-5. Trigger `onAccept(provider)` or `onReject()`.
+5. Replace the ticket before it expires, for about ten minutes.
+6. Trigger `onAccept(provider)` or `onReject()`.
+
+---
+
+### `loop.getConnectUrls()`
+
+Returns the links that open the current ticket, first the one for the wallet and then the one for the old wallet when the network has it. Call it once `connect()` has resolved. Before that it throws or returns an old link.
 
 ---
 
@@ -129,7 +138,7 @@ Automatically connect to the wallet and sign user in if an previous sessionis st
 
 ### `loop.logout()`
 
-Disconnects the active Connect ticket when possible, clears cached session (localStorage), and resets internal state.
+Disconnects the active Connect ticket when possible, also one that nobody has approved yet, clears cached session (localStorage), and resets internal state.
 
 ---
 
@@ -425,6 +434,7 @@ type ActiveContract = {
     ```
     ws://.../.connect/pair/ws/:ticketId
     ```
+5. Requests the next ticket before this one expires, and listens to both until it does
 
 ### 3. Approval / Rejection
 

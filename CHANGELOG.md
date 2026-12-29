@@ -7,6 +7,9 @@
 - **connect:** a dApp that hides the connect modal with `opacity: 0` keeps its own window, the same as with `display: none` or `visibility: hidden`. For a dApp that copies the QR code, it is an `<img>` in `#loop-sdk-connect-overlay` again.
 - **connect:** calling `connect()` again while the first link waits listens to the new link. Before, the dApp never heard that the new link was approved.
 - **connect:** the first link works until the second `connect()` has its own.
+- **connect:** the connect modal replaces its QR code before it expires, and a user who scanned the old one can still approve. After about ten minutes it stops and shows a button for a new code.
+- **connect:** closing the connect modal or calling `logout()` ends the link, also when `connect()` is still getting it. So does a CIP-0103 `connect` that times out, and the modal closes.
+- **init:** `onConnectUrls(urls)` gives a dApp with its own connect window each new link. The [usage guide](https://docs.fivenorth.io/loop-sdk/usage/#your-own-connect-window) shows how.
 - **connect:** `connect()` waits for the check of the stored session and uses its answer. Before, a press during the check could leave the dApp connected with requests that never reached the wallet. A page that still has such a session starts disconnected and connects again.
 - **init:** `init()` with another network ends the link or session of the old one. With the same network it keeps them.
 - **keys:** quantum-resistant (ML-DSA-65) wallet accounts. `provider.key_scheme` is `'ed25519'` or `'ml-dsa-65'`, told by the size of `provider.public_key`; the CIP-0103 account carries `keyScheme` when the wallet sends it. A message signature of an ML-DSA-65 account is a 3309-byte ML-DSA-65 signature: the [usage guide](https://docs.fivenorth.io/loop-sdk/usage/#sign-a-message) shows how to verify either kind.

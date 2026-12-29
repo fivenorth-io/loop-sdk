@@ -23,6 +23,14 @@ import { SessionInfo } from './session';
 import { generateRequestId, toLedgerDeduplicationPeriod } from './provider';
 import type { Cip103LedgerApiRequest, Cip103LedgerApiResult } from './cip103/types';
 import { Cip103ProviderRpcError } from './cip103/errors';
+import { describeError } from './log';
+
+export interface ConnectTicket {
+    ticket_id: string;
+    auth_token: string;
+    /** Seconds until nobody can approve it. Some backends leave it out. */
+    expires_in?: number;
+}
 
 export class Connection {
     async ledgerApi(authToken: string, request: Cip103LedgerApiRequest): Promise<Cip103LedgerApiResult> {
@@ -110,10 +118,25 @@ export class Connection {
 
     // closeWebSocket resets the state right away, so a new connect doesn't wait for the old socket's onclose
     closeWebSocket() {
+        this.takeWebSocket()?.close();
+    }
+
+    // takeWebSocket leaves the socket open for whoever takes it and makes room for the next one
+    takeWebSocket(): WebSocket | null {
         const ws = this.ws;
         this.ws = null;
         this.status = 'disconnected';
-        ws?.close();
+        return ws;
+    }
+
+    // useWebSocket goes on with a socket that takeWebSocket gave away
+    useWebSocket(ws: WebSocket, ticketId: string, ticketAuthToken: string, onMessage: (event: MessageEvent) => void) {
+        this.closeWebSocket();
+        this.ws = ws;
+        this.status = 'connected';
+        this.onMessageHandler = onMessage;
+        this.ticketId = ticketId;
+        this.ticketAuthToken = ticketAuthToken;
     }
 
     // forgetTicket keeps a provider that the page still holds from opening the socket again
@@ -122,7 +145,7 @@ export class Connection {
         this.ticketAuthToken = null;
     }
 
-    async getTicket(appName: string, sessionId: string, version: string): Promise<{ ticket_id: string, auth_token: string }> {
+    async getTicket(appName: string, sessionId: string, version: string): Promise<ConnectTicket> {
         const response = await fetch(`${this.apiUrl}/api/v1/.connect/pair/tickets`, {
             method: 'POST',
             headers: {
@@ -139,7 +162,9 @@ export class Connection {
             throw new Error('Failed to get ticket from server.');
         }
 
-        return response.json();
+        const ticket: ConnectTicket = await response.json();
+        if (!ticket?.ticket_id || !ticket.auth_token) throw new Error('The server sent no connect ticket.');
+        return ticket;
     }
 
     async disconnect(ticketId: string, authToken: string): Promise<void> {
@@ -152,6 +177,14 @@ export class Connection {
 
         if (!response.ok && response.status !== 404) {
             throw new Error(`Failed to disconnect ticket with status ${response.status}.`);
+        }
+    }
+
+    async withdrawTicket(ticketId: string, authToken: string): Promise<void> {
+        try {
+            await this.disconnect(ticketId, authToken);
+        } catch (error) {
+            console.warn('[LoopSDK] Failed to withdraw a connect ticket.', describeError(error));
         }
     }
 
