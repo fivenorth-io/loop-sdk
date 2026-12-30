@@ -6,7 +6,10 @@ afterEach(() => { globalThis.localStorage = originalLocalStorage; });
 
 test('reset clears every session field', () => {
   const removed: string[] = [];
-  globalThis.localStorage = { removeItem: (key: string) => { removed.push(key); } } as unknown as Storage;
+  globalThis.localStorage = {
+    getItem: () => JSON.stringify({ authToken: 'auth-token' }),
+    removeItem: (key: string) => { removed.push(key); },
+  } as unknown as Storage;
   const session = new SessionInfo({
     sessionId: 'session-1',
     ticketId: 'ticket-1',

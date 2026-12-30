@@ -61,7 +61,7 @@ loop.init({
 | `appName` | Name shown to the user in Loop wallet |
 | `network` | `local`, `devnet`, or `mainnet` |
 | `onAccept(provider)` | Called when the user approves connection |
-| `onReject()` | Called when the user rejects connection or closes the connect modal |
+| `onReject()` | Called when the user rejects connection or closes the connect modal, and when the wallet ends the session |
 | `onTransactionUpdate(payload)` | Called when a transaction update is finalized (includes `update_id` and optional `update_data`) |
 | `onConnectUrls(urls)` | Optional. Called with each new link, for a dApp with its [own connect window](#your-own-connect-window) |
 
@@ -106,6 +106,8 @@ await loop.autoConnect()
 ```
 
 If the backend can't be reached, `autoConnect()` rejects and the session stays. Call it again, or `loop.connect()`, and the SDK checks the session again.
+
+The tabs of a site share one session. When one tab has connected, `loop.connect()` in another uses its session without a new approval. `loop.logout()` in a connected tab ends it for all of them.
 
 ### Your own connect window
 

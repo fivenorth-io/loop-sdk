@@ -145,7 +145,7 @@ export class Connection {
         this.ticketAuthToken = null;
     }
 
-    async getTicket(appName: string, sessionId: string, version: string): Promise<ConnectTicket> {
+    async getTicket(appName: string, sessionId: string, version: string, signal?: AbortSignal): Promise<ConnectTicket> {
         const response = await fetch(`${this.apiUrl}/api/v1/.connect/pair/tickets`, {
             method: 'POST',
             headers: {
@@ -156,6 +156,7 @@ export class Connection {
                 session_id: sessionId,
                 version: version,
             }),
+            signal,
         });
 
         if (!response.ok) {
@@ -173,6 +174,7 @@ export class Connection {
             headers: {
                 'Authorization': `Bearer ${authToken}`,
             },
+            keepalive: true,
         });
 
         if (!response.ok && response.status !== 404) {
@@ -288,13 +290,14 @@ export class Connection {
         return data;
     }
 
-    async verifySession(authToken: string): Promise<Account> {
+    async verifySession(authToken: string, signal?: AbortSignal): Promise<Account> {
         const response = await fetch(`${this.apiUrl}/api/v1/.connect/pair/account`, {
             method: 'GET',
             headers: {
                 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${authToken}`,
             },
+            signal,
         });
 
         if (!response.ok) {
