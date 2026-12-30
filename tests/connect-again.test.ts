@@ -9,7 +9,7 @@ const SESSION = {
 };
 
 const page = globalThis as any;
-const names = ['document', 'fetch', 'localStorage', 'setInterval', 'WebSocket', 'window'];
+const names = ['document', 'fetch', 'localStorage', 'setInterval', 'setTimeout', 'WebSocket', 'window'];
 const originals = Object.fromEntries(names.map(name => [name, page[name]]));
 const timers: Timer[] = [];
 
@@ -20,17 +20,28 @@ let accepted: Provider[];
 let rejected: number;
 let links: string[];
 let stored: string | null;
+let isRefusing: boolean;
 
 class FakeSocket {
   static CONNECTING = 0;
   static OPEN = 1;
-  readyState = 1;
+  readyState = 0;
   sent: any[] = [];
   onopen!: () => void;
+  onerror!: () => void;
+  onclose!: () => void;
   onmessage!: (event: { data: string }) => void;
-  constructor(public url: string) { sockets.push(this); queueMicrotask(() => this.onopen()); }
+  constructor(public url: string) {
+    sockets.push(this);
+    queueMicrotask(() => {
+      if (this.readyState !== 0) return;
+      this.readyState = isRefusing ? 3 : 1;
+      if (isRefusing) { this.onerror(); this.onclose(); } else this.onopen();
+    });
+  }
   send(raw: string) { this.sent.push(JSON.parse(raw)); }
   close() { this.readyState = 2; }
+  drop() { this.readyState = 3; this.onclose(); }
   // A browser drops what comes after close().
   receive(message: object) { if (this.readyState === 1) this.onmessage({ data: JSON.stringify(message) }); }
   approve() { this.receive({ type: 'handshake_accept', payload: { partyId: SESSION.partyId, publicKey: SESSION.publicKey } }); }
@@ -46,6 +57,7 @@ beforeEach(() => {
   rejected = 0;
   links = [];
   stored = null;
+  isRefusing = false;
   Object.assign(globalThis, {
     document: {},
     fetch: (url: string, options?: RequestInit) => new Promise<Response>((resolve, reject) => {
@@ -190,11 +202,7 @@ test.each([
 });
 
 test('a link that nobody approved is not a session after a reload', async () => {
-  const sdk = openPage(SESSION);
-  const restoring = sdk.autoConnect().catch(error => error);
-  await settle();
-  await last('/pair/account').fail();
-  expect(await soon(restoring)).toBeInstanceOf(TypeError);
+  const sdk = openPage({ ...SESSION, publicKey: undefined });
   await showLink(sdk);
   expect(JSON.parse(stored!).authToken).toBeUndefined();
   requests = [];
@@ -289,8 +297,8 @@ test.each([
   const sdk = openPage();
   await showLink(sdk);
   sockets[0]!.approve();
-  sockets[0]!.readyState = 0;
-  void accepted[0]!.signMessage('a request before the socket is open').catch(() => {});
+  sockets[0]!.readyState = 2;
+  void accepted[0]!.signMessage('a request while the socket closes').catch(() => {});
   expect(sockets).toHaveLength(2);
   end(sdk);
   await showLink(sdk, 2);
@@ -311,7 +319,10 @@ test('a provider of the old network does not end the link of the new one', async
   await settle();
   await last('/pair/account').answer({}, 401);
   expect(await soon(reading)).toBeInstanceOf(Error);
-  expect(await soon(accepted[0]!.signMessage('hello').catch(error => error.message))).toBe('Cannot reconnect without a known ticket.');
+  const signing = accepted[0]!.signMessage('hello').catch(error => error.message);
+  await settle();
+  await last('/pair/account').answer({}, 404);
+  expect(await soon(signing)).toBe('Cannot reconnect without a known ticket.');
   expect(sockets).toHaveLength(2);
   expect(rejected).toBe(0);
   sockets[1]!.approve();
@@ -340,7 +351,10 @@ test('a provider of the old network does not end the session of the new one', as
   init(sdk, 'testnet');
   await showLink(sdk, 2);
   sockets[1]!.approve();
-  expect(await soon(accepted[0]!.signMessage('hello').catch(error => error.message))).toBe('Cannot reconnect without a known ticket.');
+  const signing = accepted[0]!.signMessage('hello').catch(error => error.message);
+  await settle();
+  await last('/pair/account').answer({}, 404);
+  expect(await soon(signing)).toBe('Cannot reconnect without a known ticket.');
   expect(rejected).toBe(0);
   expect(await sign(accepted[1]!, sockets[1]!)).toBe('signature');
 });
@@ -382,8 +396,12 @@ test('a yes from the old network does not count when the new one gives no answer
   await before!.answer(account);
   await now!.fail();
   await soon(Promise.all([restoring, restoringHere]));
-  await showLink(sdk);
   expect(accepted).toBeEmpty();
+  const connecting = sdk.connect();
+  await settle();
+  await last('/pair/account').answer({}, 401);
+  await last('/pair/tickets').answer(ticket(1));
+  await soon(connecting);
   expect(links[0]).toContain('ticket-1');
 });
 
@@ -427,4 +445,275 @@ test.each([
   await (session ? last(path).answer({}, 401) : last(path).answer(ticket(2)));
   await soon(connecting);
   expect(links).toBeEmpty();
+});
+
+async function openSession() {
+  const sdk = openPage(SESSION);
+  const restoring = sdk.autoConnect();
+  await settle();
+  await last('/pair/account').answer(account);
+  await soon(restoring);
+  return sdk;
+}
+
+/** A request while no socket opens. */
+function ask(provider: Provider) {
+  isRefusing = true;
+  sockets.at(-1)!.drop();
+  return provider.signMessage('hello').catch(error => error.message);
+}
+
+test.each([
+  ['there is no network', (check: Request) => check.fail()],
+  ['the backend has a problem', (check: Request) => check.answer({}, 503)],
+  ['the session goes on', (check: Request) => check.answer(account)],
+])('a request that cannot open the socket keeps the session when %s', async (_, answer) => {
+  await openSession();
+  const asking = ask(accepted[0]!);
+  await settle();
+  expect(last('/pair/account').token).toBe('token-0');
+  await answer(last('/pair/account'));
+  expect(await soon(asking)).toBe('Failed to reconnect to ticket server.');
+  expect(rejected).toBe(0);
+  expect(JSON.parse(stored!)).toMatchObject(SESSION);
+
+  isRefusing = false;
+  const signing = accepted[0]!.signMessage('hello');
+  await settle();
+  const socket = sockets.at(-1)!;
+  expect(socket.url).toEndWith('/ticket-0');
+  socket.receive({ request_id: socket.sent[0].request_id, type: 'sign_raw_message', payload: 'signature' });
+  expect(await soon(signing)).toBe('signature');
+});
+
+test.each([400, 401, 403, 404])('a request that cannot open the socket ends a session that the backend refuses with %i', async (status) => {
+  const sdk = await openSession();
+  const asking = ask(accepted[0]!).then(message => [message, rejected, stored]);
+  await settle();
+  await last('/pair/account').answer({}, status);
+  expect(await soon(asking)).toEqual(['Failed to reconnect to ticket server.', 1, null]);
+  isRefusing = false;
+  await showLink(sdk);
+  expect(links[0]).toContain('ticket-1');
+});
+
+test('a request tells the page about a session that the wallet ended', async () => {
+  await openSession();
+  sockets[0]!.receive({ type: 'unauthorized', code: 'SESSION_EXPIRED' });
+  expect([rejected, stored]).toEqual([0, null]);
+  const asking = ask(accepted[0]!);
+  await settle();
+  await last('/pair/account').answer({}, 401);
+  await soon(asking);
+  expect(rejected).toBe(1);
+});
+
+const answerAll = (socket: FakeSocket) => {
+  for (const { request_id, payload } of socket.sent) socket.receive({ request_id, type: 'sign_raw_message', payload: `${payload} signed` });
+};
+
+test('requests in the onAccept of a stored session wait for its socket', async () => {
+  const sdk = openPage(SESSION);
+  let signing!: Promise<any>;
+  sdk.init({
+    appName: 'Shop', network: 'local', onReject: () => { rejected++; },
+    onAccept: provider => { signing = Promise.all(['a', 'b'].map(message => provider.signMessage(message))); },
+  });
+  const restoring = sdk.autoConnect();
+  await settle();
+  await last('/pair/account').answer(account);
+  await soon(restoring);
+  await settle();
+  expect(sockets).toHaveLength(1);
+  answerAll(sockets[0]!);
+  expect(await soon(signing)).toEqual(['a signed', 'b signed']);
+  expect(rejected).toBe(0);
+  expect(JSON.parse(stored!)).toMatchObject(SESSION);
+});
+
+test('requests at the same time open the socket again once', async () => {
+  await openSession();
+  sockets[0]!.drop();
+  const signing = Promise.all(['a', 'b'].map(message => accepted[0]!.signMessage(message)));
+  await settle();
+  expect(sockets).toHaveLength(2);
+  answerAll(sockets[1]!);
+  expect(await soon(signing)).toEqual(['a signed', 'b signed']);
+
+  isRefusing = true;
+  sockets[1]!.drop();
+  const failing = Promise.all(['c', 'd'].map(message => accepted[0]!.signMessage(message).catch(error => error.message)));
+  await settle();
+  expect(sockets).toHaveLength(3);
+  for (const check of asked('/pair/account').slice(1)) await check.fail();
+  expect(await soon(failing)).toEqual(Array(2).fill('Failed to reconnect to ticket server.'));
+  expect(rejected).toBe(0);
+});
+
+test('a request that cannot open the socket waits five seconds for the backend', async () => {
+  await openSession();
+  const waits: [() => void, number][] = [];
+  page.setTimeout = (run: (value: unknown) => void, ms: number, value: unknown) => { waits.push([() => run(value), ms]); };
+  const asking = ask(accepted[0]!);
+  await settle();
+  expect(waits.map(([, ms]) => ms)).toEqual([5000]);
+  waits[0]![0]();
+  expect(await soon(asking)).toBe('Failed to reconnect to ticket server.');
+  expect(rejected).toBe(0);
+  expect(JSON.parse(stored!)).toMatchObject(SESSION);
+});
+
+test.each([
+  ['logout()', async (sdk: typeof loop) => sdk.logout()],
+  ['a CIP-103 disconnect', async (sdk: typeof loop) => {
+    const ending = sdk.getCip103Provider().request({ method: 'disconnect' });
+    await settle();
+    await last('/disconnect').answer({});
+    await last('/provider/status').answer({ network_id: 'canton:local' });
+    await soon(ending);
+  }],
+])('a request from before %s does not end the next CIP-103 connect', async (_, end) => {
+  const sdk = await openSession();
+  const asking = ask(accepted[0]!);
+  await settle();
+  const check = last('/pair/account');
+  isRefusing = false;
+  await end(sdk);
+  const connecting = sdk.getCip103Provider().request({ method: 'connect' });
+  await settle();
+  await check.answer({}, 404);
+  await soon(asking);
+  await last('/pair/tickets').answer(ticket(1));
+  expect(links[0]).toContain('ticket-1');
+  expect(await Promise.race([connecting, Bun.sleep(5).then(() => 'waits')])).toBe('waits');
+  expect(rejected).toBe(0);
+});
+
+test('a CIP-103 disconnect that fails keeps the session, and the page still hears of its end', async () => {
+  const sdk = await openSession();
+  const ending = sdk.getCip103Provider().request({ method: 'disconnect' }).catch(error => error.message);
+  await settle();
+  await last('/disconnect').fail();
+  expect(await soon(ending)).toBe('Failed to fetch');
+  expect(JSON.parse(stored!)).toMatchObject(SESSION);
+  const asking = ask(accepted[0]!);
+  await settle();
+  await last('/pair/account').answer({}, 404);
+  await soon(asking);
+  expect([rejected, stored]).toEqual([1, null]);
+});
+
+test('a request of the old network says nothing after init() with another one', async () => {
+  const sdk = await openSession();
+  const asking = ask(accepted[0]!);
+  await settle();
+  const check = last('/pair/account');
+  init(sdk, 'testnet');
+  await check.answer({}, 404);
+  await soon(asking);
+  expect(rejected).toBe(0);
+});
+
+test.each([
+  ['the page', (sdk: typeof loop) => sdk.logout()],
+  ['the wallet', () => sockets[0]!.receive({ type: 'unauthorized', code: 'SESSION_EXPIRED' })],
+])('a session that %s ended does not end the next link', async (_, end) => {
+  const sdk = await openSession();
+  end(sdk);
+  const asking = ask(accepted[0]!);
+  await settle();
+  const check = last('/pair/account');
+  isRefusing = false;
+  await showLink(sdk);
+  await check.answer({}, 404);
+  await soon(asking);
+  expect(rejected).toBe(0);
+  sockets.at(-1)!.approve();
+  expect(accepted).toHaveLength(2);
+  expect(JSON.parse(stored!)).toMatchObject(storedTicket(1));
+});
+
+test.each([
+  ['there is no network', (check: Request) => check.fail()],
+  ['the backend has a problem', (check: Request) => check.answer({}, 503)],
+])('connect() writes no link over a stored session that it cannot check when %s', async (_, answer) => {
+  const sdk = openPage(SESSION);
+  for (const call of ['autoConnect', 'connect', 'connect', 'autoConnect'] as const) {
+    const calling = sdk[call]().catch(error => error);
+    await settle();
+    await answer(last('/pair/account'));
+    expect(await soon(calling)).toBeInstanceOf(Error);
+  }
+  expect(asked('/pair/account')).toHaveLength(4);
+  expect(asked('/pair/tickets')).toBeEmpty();
+  expect(JSON.parse(stored!)).toMatchObject(SESSION);
+  expect(rejected).toBe(0);
+});
+
+test.each([
+  ['connect()', (sdk: typeof loop) => sdk.connect()],
+  ['autoConnect()', (sdk: typeof loop) => sdk.autoConnect()],
+  ['the CIP-103 provider', (sdk: typeof loop) => sdk.getCip103Provider().request({ method: 'status' })],
+])('%s checks a stored session again after a check without an answer', async (_, call) => {
+  const sdk = openPage(SESSION);
+  const restoring = sdk.autoConnect().catch(error => error);
+  await settle();
+  await last('/pair/account').fail();
+  expect(await soon(restoring)).toBeInstanceOf(TypeError);
+  void call(sdk);
+  await settle();
+  expect(asked('/pair/account')).toHaveLength(2);
+  await last('/pair/account').answer(account);
+  expect(accepted).toHaveLength(1);
+  expect(asked('/pair/tickets')).toBeEmpty();
+  expect(await sign(accepted[0]!, sockets[0]!)).toBe('signature');
+});
+
+test('a second check uses what another tab has stored since', async () => {
+  const sdk = openPage(SESSION);
+  const restoring = sdk.autoConnect().catch(() => {});
+  await settle();
+  await last('/pair/account').fail();
+  await soon(restoring);
+  stored = JSON.stringify({ ...SESSION, ...storedTicket(1), authToken: 'token-1' });
+  const connecting = sdk.connect();
+  await settle();
+  expect(last('/pair/account').token).toBe('token-1');
+  await last('/pair/account').answer(account);
+  await soon(connecting);
+  expect(sockets.map(({ url }) => url.split('/').at(-1))).toEqual(['ticket-1']);
+});
+
+test.each([
+  ['before autoConnect()', async () => {}],
+  ['after a check without an answer', async (sdk: typeof loop) => {
+    const restoring = sdk.autoConnect().catch(() => {});
+    await settle();
+    await last('/pair/account').fail();
+    await soon(restoring);
+  }],
+])('logout() %s ends the stored session', async (_, before) => {
+  const sdk = openPage(SESSION);
+  await before(sdk);
+  sdk.logout();
+  expect(last('/disconnect')).toMatchObject({ url: `${LOCAL}/api/v1/.connect/tickets/ticket-0/disconnect`, token: 'token-0' });
+  expect(stored).toBeNull();
+  requests = [];
+  await soon(sdk.autoConnect());
+  expect(requests).toBeEmpty();
+  expect([accepted.length, rejected]).toEqual([0, 0]);
+});
+
+test('logout() without a stored session asks for nothing', () => {
+  openPage().logout();
+  expect(requests).toBeEmpty();
+});
+
+test('logout() before init() does nothing', () => {
+  const sdk = new (loop.constructor as new () => typeof loop)();
+  stored = JSON.stringify(SESSION);
+  sdk.logout();
+  delete page.localStorage;
+  sdk.logout();
+  expect(JSON.parse(stored!)).toMatchObject(SESSION);
 });

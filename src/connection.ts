@@ -67,7 +67,7 @@ export class Connection {
     private ticketId: string | null = null;
     private ticketAuthToken: string | null = null;
     private onMessageHandler: ((event: MessageEvent) => void) | null = null;
-    private reconnectPromise: Promise<void> | null = null;
+    private opening: Promise<void> = Promise.resolve();
     private status: 'connected' | 'disconnected' | 'connecting' = 'disconnected';
 
     constructor({ network, walletUrl, secondaryWalletUrl, apiUrl }: { network?: Network, walletUrl?: string, secondaryWalletUrl?: string, apiUrl?: string }) {
@@ -352,35 +352,16 @@ export class Connection {
         this.attachWebSocket(ticketId, ticketAuthToken, onMessage);
     }
 
-    reconnect(): Promise<void> {
+    async reconnect(): Promise<void> {
         if (!this.ticketId || !this.ticketAuthToken || !this.onMessageHandler) {
             return Promise.reject(new Error('Cannot reconnect without a known ticket.'));
         }
 
-        return new Promise<void>((resolve, reject) => {
-            let opened = false;
-            this.attachWebSocket(
-                this.ticketId!,
-                this.ticketAuthToken!,
-                this.onMessageHandler!,
-                () => {
-                    opened = true;
-                    resolve();
-                },
-                () => {
-                    if (opened) {
-                        return;
-                    }
-                    reject(new Error('Failed to reconnect to ticket server.'));
-                },
-                () => {
-                    if (opened) {
-                        return;
-                    }
-                    reject(new Error('Failed to reconnect to ticket server.'));
-                },
-            );
-        });
+        // The backend keeps one socket per link, a second one would close the one that is still opening.
+        if (!this.ws || this.ws.readyState !== WebSocket.CONNECTING) {
+            this.attachWebSocket(this.ticketId, this.ticketAuthToken, this.onMessageHandler);
+        }
+        return this.opening;
     }
 
     // exchangeApiKey is used to exchange the API key for the public key and signature to use in a server session
@@ -684,37 +665,39 @@ export class Connection {
         ticketId: string,
         ticketAuthToken: string,
         onMessage: (event: MessageEvent) => void,
-        onOpen?: () => void,
-        onError?: (event: Event) => void,
-        onClose?: (event: CloseEvent) => void,
     ) {
         const wsUrl = this.websocketUrl(ticketId);
         const ws = new WebSocket(wsUrl, this.websocketProtocols(ticketAuthToken));
 
         ws.onmessage = onMessage;
-        ws.onopen = () => {
-            this.status = 'connected';
-            console.log('[LoopSDK] Connected to ticket server.');
-            onOpen?.();
-        };
-        ws.onclose = (event: CloseEvent) => {
-            if (this.ws === ws) {
-                this.status = 'disconnected';
-                this.ws = null;
-            }
-            console.log('[LoopSDK] Disconnected from ticket server.');
-            onClose?.(event);
-        };
-        ws.onerror = (event) => {
-            // if it's already close, another close is a no-op
-            ws.close();
+        this.opening = new Promise((resolve, reject) => {
+            const failed = () => reject(new Error('Failed to reconnect to ticket server.'));
+            ws.onopen = () => {
+                this.status = 'connected';
+                console.log('[LoopSDK] Connected to ticket server.');
+                resolve();
+            };
+            ws.onclose = () => {
+                if (this.ws === ws) {
+                    this.status = 'disconnected';
+                    this.ws = null;
+                }
+                console.log('[LoopSDK] Disconnected from ticket server.');
+                failed();
+            };
+            ws.onerror = () => {
+                // if it's already close, another close is a no-op
+                ws.close();
 
-            if (this.ws === ws) {
-                this.status = 'disconnected';
-                this.ws = null;
-            }
-            onError?.(event);
-        };
+                if (this.ws === ws) {
+                    this.status = 'disconnected';
+                    this.ws = null;
+                }
+                failed();
+            };
+        });
+        // Often nobody waits for it.
+        this.opening.catch(() => {});
 
         this.ws = ws;
     }

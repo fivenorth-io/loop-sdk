@@ -292,7 +292,7 @@ export class Provider {
         try {
             await this.connection.reconnect();
         } catch (error) {
-            this.hooks?.onSessionInvalid?.();
+            if (await this.isSessionOver()) this.hooks?.onSessionInvalid?.();
             throw error;
         }
         if (this.connection.ws && this.connection.ws.readyState === WebSocket.OPEN) {
@@ -300,6 +300,13 @@ export class Provider {
         }
 
         throw new Error('Not connected.');
+    }
+
+    // A socket also fails without a network, and then this can hang too.
+    private isSessionOver(): Promise<boolean> {
+        const isOver = this.connection.verifySession(this.auth_token)
+            .then(() => false, error => error instanceof UnauthorizedError);
+        return Promise.race([isOver, new Promise<boolean>(resolve => setTimeout(resolve, 5_000, false))]);
     }
 
     private sendRequest(

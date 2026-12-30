@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### What Changed
+
+- **session:** a request that can't open the socket again ends the session only when the backend says it is over. Before, a short network outage disconnected the user.
+- **session:** requests sent in `onAccept` wait for the socket and reach the wallet also when the stored session comes back. Before, they failed and ended the session.
+- **session:** when the check of the stored session gets no answer, `connect()`, `autoConnect()` and the CIP-0103 calls fail and the next one checks it again. Before, `connect()` made a new link and stored it over the session, and the CIP-0103 calls said not connected.
+- **logout:** `logout()` right after `init()` ends the stored session. Before, the next `autoConnect()` connected the user again.
+
 ## 0.19.0
 Full Changelog: [v0.18.1...v0.19.0](https://github.com/fivenorth-io/loop-sdk/compare/v0.18.1...v0.19.0)
 
