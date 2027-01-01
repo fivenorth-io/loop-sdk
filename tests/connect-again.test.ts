@@ -210,10 +210,89 @@ test('a link that nobody approved is not a session after a reload', async () => 
   const sdk = openPage({ ...SESSION, publicKey: undefined });
   await showLink(sdk);
   expect(JSON.parse(stored!).authToken).toBeUndefined();
-  requests = [];
+  const restoring = openPage().autoConnect();
+  await settle();
+  expect(last('/pair/account').token).toBe('token-1');
+  await last('/pair/account').answer({}, 401);
+  await soon(restoring);
+  expect([accepted.length, rejected]).toEqual([0, 0]);
+  expect(JSON.parse(stored!)).toMatchObject(storedTicket(1));
+});
+
+test.each([['an earlier visit', Date.now() - 11 * 60_000], ['a release before this one', undefined]])('a page forgets a link from %s', async (_, linkSavedAt) => {
+  await showLink(openPage());
+  stored = JSON.stringify({ ...JSON.parse(stored!), linkSavedAt });
   await soon(openPage().autoConnect());
-  expect(requests).toBeEmpty();
+  expect(asked('/pair/account')).toBeEmpty();
+  expect(stored).toBeNull();
+});
+
+test('a page looks only for a link from before it was loaded', async () => {
+  const sdk = openPage();
+  await showLink(sdk);
+  await showLink(sdk, 2);
+  expect(asked('/pair/account')).toBeEmpty();
+  expect(links[0]).toContain('ticket-2');
+});
+
+test.each([
+  ['cannot be looked up', () => last('/pair/account').fail()],
+  ['is looked up for ten seconds', async (waits: ReturnType<typeof holdTimers>) => {
+    expect(waits.map(([, ms]) => ms)).toEqual([10_000]);
+    waits[0]![0]();
+    await settle();
+    expect(last('/pair/account').signal!.aborted).toBeTrue();
+  }],
+])('connect() shows a link when the stored one %s', async (_, step) => {
+  await showLink(openPage());
+  const sdk = openPage();
+  const waits = holdTimers();
+  const connecting = sdk.connect();
+  await settle();
+  await step(waits);
+  await last('/pair/tickets').answer(ticket(2));
+  await soon(connecting);
+  expect(links[0]).toContain('ticket-2');
+  sockets.at(-1)!.approve();
+  expect(accepted).toHaveLength(1);
+});
+
+test('a late yes to the stored link does not count for another network', async () => {
+  await showLink(openPage());
+  const sdk = openPage();
+  const restoring = sdk.autoConnect();
+  await settle();
+  const lookup = last('/pair/account');
+  init(sdk, 'testnet');
+  const connecting = sdk.connect();
+  await settle();
+  await last('/pair/account').answer({}, 401);
+  await last('/pair/tickets').answer(ticket(2));
+  await soon(connecting);
+  await lookup.answer(account);
+  await soon(restoring);
   expect(accepted).toBeEmpty();
+  expect(JSON.parse(stored!)).toMatchObject(storedTicket(2));
+  expect(links[0]).toContain('ticket-2');
+});
+
+test('requests of a page that was away during the approval open the wallet of the user', async () => {
+  const opened: string[] = [];
+  page.window.open = (url: string) => { opened.push(url); return {}; };
+  await showLink(openPage());
+  for (const isFirst of [true, false]) {
+    const restoring = openPage().autoConnect();
+    await settle();
+    await last('/pair/account').answer({ ...account, email: 'alice@example.com' });
+    await soon(restoring);
+    await settle();
+    expect(accepted.at(-1)!.email).toBe('alice@example.com');
+    if (isFirst) sockets.at(-1)!.receive({ type: 'handshake_accept', payload: { ...SESSION, isFromOldDomain: true } });
+    void accepted.at(-1)!.signMessage('hello').catch(() => {});
+    await settle();
+  }
+  expect(accepted).toHaveLength(2);
+  expect(opened).toEqual(['http://localhost:3000', 'http://localhost:3000']);
 });
 
 test('the first link still connects while a second connect() waits for its own', async () => {

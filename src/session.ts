@@ -2,6 +2,8 @@ import { describeError } from './log';
 import { generateRequestId } from './provider';
 
 const STORAGE_KEY_LOOP_CONNECT = 'loop_connect';
+/** How long a page looks for the approval of a stored link. */
+const STORED_LINK_MS = 10 * 60_000;
 
 /**
  * Session LifeCycle:
@@ -24,9 +26,10 @@ export class SessionInfo  {
   public email?: string;
   public userApiKey?: string;
   public walletUrl?: string;
+  private linkSavedAt: number;
   private _isAuthorized: boolean = false;
 
-  constructor({ sessionId, ticketId, ticketAuthToken, authToken, partyId, publicKey, email, userApiKey, walletUrl }: {  sessionId?: string, ticketId?: string, ticketAuthToken?: string, authToken?: string, partyId?: string, publicKey?: string, email?: string, userApiKey?: string, walletUrl?: string }) {
+  constructor({ sessionId, ticketId, ticketAuthToken, authToken, partyId, publicKey, email, userApiKey, walletUrl, linkSavedAt = 0 }: {  sessionId?: string, ticketId?: string, ticketAuthToken?: string, authToken?: string, partyId?: string, publicKey?: string, email?: string, userApiKey?: string, walletUrl?: string, linkSavedAt?: number }) {
     this.sessionId = sessionId;
     this.ticketId = ticketId;
     this.ticketAuthToken = ticketAuthToken;
@@ -36,6 +39,7 @@ export class SessionInfo  {
     this.email = email;
     this.userApiKey = userApiKey;
     this.walletUrl = walletUrl;
+    this.linkSavedAt = linkSavedAt;
   }
 
   // set the ticket id when we exchange session id/appname, and user approve it and now we have a ticket id
@@ -45,6 +49,14 @@ export class SessionInfo  {
     // The token from before belongs to another ticket.
     this.authToken = undefined;
     this.save()
+  }
+
+  // go on with the next link
+  renewTicket(ticketId: string, ticketAuthToken: string): void {
+    const isOurs = this.isStorageOurs();
+    this.ticketId = ticketId;
+    this.ticketAuthToken = ticketAuthToken;
+    if (isOurs) this.save();
   }
 
   // set the session as authorized when we succesfully validate the session with the backend
@@ -72,8 +84,7 @@ export class SessionInfo  {
 
 
   reset(isLogout = false): void {
-    // Another tab can have stored its own session by now.
-    if (isLogout || SessionInfo.storedToken() === this.authToken) localStorage.removeItem(STORAGE_KEY_LOOP_CONNECT);
+    if (isLogout || this.isStorageOurs()) localStorage.removeItem(STORAGE_KEY_LOOP_CONNECT);
 
     this.sessionId = generateRequestId();
 
@@ -112,14 +123,20 @@ export class SessionInfo  {
       session.reset();
     }
 
+    if (!session.authToken && Date.now() - session.linkSavedAt > STORED_LINK_MS) session.reset();
+
     return session;
   }
 
-  private static storedToken(): string | undefined {
+  // Another tab can have stored its own link or session by now.
+  private isStorageOurs(): boolean {
+    const record = localStorage.getItem(STORAGE_KEY_LOOP_CONNECT);
+    if (!record) return true;
     try {
-      return JSON.parse(localStorage.getItem(STORAGE_KEY_LOOP_CONNECT) ?? '{}').authToken;
+      const { ticketId, authToken } = JSON.parse(record);
+      return ticketId === this.ticketId && authToken === this.authToken;
     } catch {
-      return undefined;
+      return false;
     }
   }
 
@@ -133,6 +150,7 @@ export class SessionInfo  {
       publicKey: this.publicKey,
       email: this.email,
       walletUrl: this.walletUrl,
+      linkSavedAt: this.authToken ? undefined : Date.now(),
     });
   }
 }

@@ -706,6 +706,7 @@ test('a CIP-103 connect that times out ends its link and closes the window', asy
   expect(() => sdk.getConnectUrl()).toThrow('Please call connect() first.');
   expect(approve(1)).toBe(404);
   expect(tickets[0]!.status).toBe('withdrawn');
+  expect(stored).toBeNull();
   await pass(HOUR);
   expect(tickets).toHaveLength(1);
 
@@ -881,10 +882,24 @@ test('a page with its own window hears of every link', async () => {
   expect(sdk.getConnectUrls()).toEqual(linkOf(3));
 });
 
-test('a new code keeps the session that another tab stored', async () => {
+test('a page that loads again finds the code that it showed last', async () => {
   await sdk.connect();
-  stored = 'the session of another tab';
+  await pass(MINUTE);
+  expect(shown()).toBe(2);
+  expect(JSON.parse(stored!)).toMatchObject({ ticketId: 'ticket-2', ticketAuthToken: 'token-2' });
+});
+
+test('a page whose stored code another tab took away stores its next one', async () => {
+  await sdk.connect();
+  stored = null;
+  await pass(MINUTE);
+  expect(JSON.parse(stored!)).toMatchObject({ ticketId: 'ticket-2', ticketAuthToken: 'token-2' });
+});
+
+test.each(['the session of another tab', sessionOf(1), sessionOf(9)])('a new code keeps the session that another tab stored: %s', async (session) => {
+  await sdk.connect();
+  stored = session;
   await pass(5 * MINUTE);
   expect(tickets.length).toBeGreaterThan(5);
-  expect(stored).toBe('the session of another tab');
+  expect(stored).toBe(session);
 });

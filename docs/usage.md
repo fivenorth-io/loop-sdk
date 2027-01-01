@@ -107,6 +107,8 @@ await loop.autoConnect()
 
 If the backend can't be reached, `autoConnect()` rejects and the session stays. Call it again, or `loop.connect()`, and the SDK checks the session again.
 
+It also connects a user who approved the connection while your page was away, for example when the wallet opened in the same tab. So call it on the page that `redirectUrl` leads to. `loop.connect()` looks for that approval too before it shows a link.
+
 The tabs of a site share one session. When one tab has connected, `loop.connect()` in another uses its session without a new approval. `loop.logout()` in a connected tab ends it for all of them.
 
 ### Your own connect window

@@ -51,6 +51,8 @@ class LoopSDK {
 	private onTransactionUpdate: ((payload: RunTransactionResponse, message: any) => void) | null = null;
 	private onConnectUrls: ((urls: string[]) => void) | null = null;
 	private links: ConnectLinks | null = null;
+	// Until then a stored link is from another page.
+	private hasOwnLink = false;
 	private connectModal: ConnectModalHandle | null = null;
 	private cip103Provider: Cip103Provider | null = null;
 	private cip103SessionListeners = new Set<() => void>();
@@ -234,9 +236,7 @@ class LoopSDK {
 				// The page gave up on this link only, another connect() can have its own by now.
 				if (!links || links !== this.links) return;
 				this.closeConnect();
-				// Not saved, another tab can have stored its session by now.
-				this.session!.ticketId = undefined;
-				this.session!.ticketAuthToken = undefined;
+				this.session!.reset();
 			}, timeout);
 			this.cip103SessionListeners.add(accepted);
 			this.cip103RejectConnect = failed;
@@ -261,6 +261,7 @@ class LoopSDK {
 		// At this stage, session is initialize fresh or from storage with existing preauth information
 		// If we had preauth information, we will proeed to verify it, if not, we will return early
 		if (!this.session.isPreAuthorized()) {
+			if (!this.hasOwnLink) await this.claimLink(connection, this.session);
 			return;
 		}
 
@@ -291,6 +292,24 @@ class LoopSDK {
 			console.error("[LoopSDK] Failed to verify session.", describeError(err));
 			// re-raise the error to let upstream layer handle it
 			throw err;
+		}
+	}
+
+	// The user can have approved the link while the page was away.
+	private async claimLink(connection: Connection, session: SessionInfo): Promise<void> {
+		const { sessionId, ticketId, ticketAuthToken } = session;
+		if (!ticketId || !ticketAuthToken || session.authToken) return;
+
+		const isOver = () => connection !== this.connection || session.ticketId !== ticketId;
+		try {
+			const { party_id: partyId, public_key: publicKey, email } = await inTime((signal) => connection.verifySession(ticketAuthToken, signal));
+			if (isOver()) return;
+			this.session = new SessionInfo({ sessionId, ticketId, ticketAuthToken, authToken: ticketAuthToken, partyId, publicKey, email });
+			this.session.authorized();
+			this.session.save();
+		} catch (error) {
+			// A link that still waits is refused too.
+			if (!(error instanceof UnauthorizedError)) console.warn("[LoopSDK] Failed to look up the stored link.", describeError(error));
 		}
 	}
 
@@ -361,6 +380,8 @@ class LoopSDK {
 
 		const { connection } = this;
 		const epoch = this.cip103Epoch;
+		// The user can have approved the stored link since.
+		if (this.session?.ticketId && !this.session.isAuthorized() && !this.hasOwnLink && !this.restoring) this.session = null;
 		await this.autoConnect();
 		if (this.cip103Provider && epoch !== this.cip103Epoch) throw new Cip103ProviderRpcError(4100, "Session changed during connection");
 		if (isOver()) return null;
@@ -410,6 +431,7 @@ class LoopSDK {
 				return this.startConnect(isOver, looksLeft);
 			}
 			this.session.setTicketId(ticketId, ticketAuthToken);
+			this.hasOwnLink = true;
 
 			this.links?.end();
 			connection.closeWebSocket();
@@ -417,9 +439,7 @@ class LoopSDK {
 				getTicket,
 				onMessage: (id, event) => this.handleWebSocketMessage(id, event),
 				onRenew: (link) => {
-					// Not saved, another tab can have stored its session by now.
-					this.session!.ticketId = link.ticketId;
-					this.session!.ticketAuthToken = link.authToken;
+					this.session!.renewTicket(link.ticketId, link.authToken);
 					this.connectModal?.show(this.getConnectUrls());
 					this.tellConnectUrls();
 				},
@@ -455,7 +475,11 @@ class LoopSDK {
 		const isYes = message.type === MessageType.HANDSHAKE_ACCEPT;
 		const isNo = message.type === MessageType.HANDSHAKE_REJECT || message.payload?.status === "rejected";
 		// A link that waits takes only its answer, and a session has had its own.
-		if (isWaiting ? !isYes && !isNo : isYes) return;
+		if (isWaiting ? !isYes && !isNo : isYes) {
+			// After a page load it's the only one to say which wallet the user has.
+			if (!isWaiting && !this.session!.walletUrl) this.storeWallet(message.payload?.isFromOldDomain);
+			return;
+		}
 
 		const errCode = extractErrorCode(message);
 
@@ -488,13 +512,8 @@ class LoopSDK {
 					this.session!.partyId = partyId;
 					this.session!.publicKey = publicKey;
 					this.session!.email = email;
-					if (isFromOldDomain && this.connection?.secondaryWalletUrl) {
-						this.session!.walletUrl = this.connection.secondaryWalletUrl;
-					} else {
-						this.session!.walletUrl = this.connection!.walletUrl;
-					}
 					this.session!.authorized();
-					this.session!.save();
+					this.storeWallet(isFromOldDomain);
 
 					this.notifyCip103Session();
 					try {
@@ -532,6 +551,12 @@ class LoopSDK {
 		} else if (this.provider) {
 			this.provider.handleResponse(message);
 		}
+	}
+
+	private storeWallet(isFromOldDomain?: boolean) {
+		const { walletUrl, secondaryWalletUrl } = this.connection!;
+		this.session!.walletUrl = isFromOldDomain && secondaryWalletUrl ? secondaryWalletUrl : walletUrl;
+		this.session!.save();
 	}
 
 	// The user can approve a link that isn't the one on screen any more.
@@ -709,9 +734,10 @@ class LoopSDK {
 
 	private endSession() {
 		const ticketId = this.session?.ticketId;
-		const authToken = this.session?.authToken;
-		if (ticketId && authToken) {
-			this.connection?.disconnect(ticketId, authToken).catch((error) => {
+		// A link that waits here ends below.
+		const token = this.session?.authToken ?? (this.links ? undefined : this.session?.ticketAuthToken);
+		if (ticketId && token) {
+			this.connection?.disconnect(ticketId, token).catch((error) => {
 				console.warn("[LoopSDK] Failed to disconnect connect ticket.", describeError(error));
 			});
 		}

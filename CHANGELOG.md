@@ -5,6 +5,7 @@
 ### What Changed
 
 - **connect:** when the socket of a link drops or the page was asleep, the SDK opens it again for the same link, so an approval that came in the meantime still connects the page. It makes a new link only when that fails. Before, the user had to approve again.
+- **connect:** `autoConnect()` or `connect()` connects a page that loads again after the user approved its link, for example because the wallet opened in the same tab. Before, the user had to approve again.
 - **session:** a request that can't open the socket again ends the session only when the backend says it is over. Before, a short network outage disconnected the user.
 - **session:** requests sent in `onAccept` wait for the socket and reach the wallet also when the stored session comes back. Before, they failed and ended the session.
 - **session:** when the check of the stored session gets no answer, `connect()`, `autoConnect()` and the CIP-0103 calls fail and the next one checks it again. Before, `connect()` made a new link and stored it over the session, and the CIP-0103 calls said not connected.

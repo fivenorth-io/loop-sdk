@@ -136,6 +136,8 @@ Automatically connect to the wallet and sign user in if an previous sessionis st
 
 If the backend gives no answer within ten seconds, or there is no network, it rejects and keeps the session. The next `autoConnect()` or `connect()` checks it again.
 
+It also connects a user who approved the link while the page was away.
+
 ---
 
 ### `loop.logout()`

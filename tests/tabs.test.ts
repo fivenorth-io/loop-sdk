@@ -267,6 +267,55 @@ test('logout() while connect() checks the session of the other tab ends it', asy
   expect(tickets).toEqual(['over']);
 });
 
+const presses: [string, (tab: Tab) => unknown][] = [
+  ['autoConnect()', tab => tab.sdk.autoConnect()],
+  ['connect()', tab => tab.sdk.connect()],
+  ['a CIP-103 connect', tab => cip103(tab, 'connect')],
+];
+
+test.each(presses)('%s connects a page that loads again after the approval', async (_, press) => {
+  await (await open()).sdk.connect();
+  tickets[0] = 'approved';
+  modal = null;
+  const again = new Tab();
+  await press(again);
+  expect([again.session, again.accepts, again.rejects]).toEqual([1, 1, 0]);
+  expect(modal).toBeNull();
+  expect(tickets).toEqual(['approved']);
+  expect(storedSession()).toBe(1);
+  await receive(1, { type: 'handshake_accept', payload: ACCOUNT });
+  expect(again.accepts).toBe(1);
+  expect((await open()).session).toBe(1);
+});
+
+test.each<[string, (tab: Tab) => Promise<Tab>]>([
+  ['the next page that loads', () => open()],
+  ['connect()', async tab => { await tab.sdk.connect(); return tab; }],
+])('%s finds an approval that came after a page had loaded, or that it could not ask for', async (_, look) => {
+  for (const step of [() => {}, () => { before.account = isOffline; }]) {
+    tickets = [];
+    await (await open()).sdk.connect();
+    step();
+    const again = await open();
+    expect(again.session).toBeNull();
+    tickets[0] = 'approved';
+    const tab = await look(again);
+    expect([tab.session, tab.accepts]).toEqual([1, 1]);
+    expect(tickets).toEqual(['approved']);
+    stored = null;
+  }
+});
+
+test('logout() while a page that loads again looks for its approval keeps it out', async () => {
+  await (await open()).sdk.connect();
+  tickets[0] = 'approved';
+  const again = new Tab();
+  before.account = () => again.sdk.logout();
+  await again.sdk.autoConnect();
+  expect([again.accepts, stored]).toEqual([0, null]);
+  expect(tickets).toEqual(['over']);
+});
+
 const ends: [string, (tab: Tab, n: number) => unknown][] = [
   ['the wallet ends it', (_, n) => receive(n, { type: 'ticket_revoked', payload: { status: 'revoked' } })],
   ['a message says that it expired', (_, n) => receive(n, { type: 'unauthorized', code: 'SESSION_EXPIRED' })],
@@ -327,6 +376,14 @@ test.each(logouts)('%s logs the whole site out', async (_, logout) => {
   expect((await open()).session).toBeNull();
 });
 
+test.each(logouts)('%s before a page looked for its approval ends the link', async (_, logout) => {
+  await (await open()).sdk.connect();
+  tickets[0] = 'approved';
+  await logout(new Tab());
+  expect(tickets).toEqual(['over']);
+  expect(stored).toBeNull();
+});
+
 test.each(logouts)('%s in a tab whose link waits logs the whole site out', async (_, logout) => {
   const a = await open(), b = await open();
   await b.sdk.connect();
@@ -352,6 +409,16 @@ test('a session leaves the stored one of another tab after a CIP-103 disconnect 
   await receive(1, { type: 'ticket_revoked', payload: { status: 'revoked' } });
   expect(a.rejects).toBe(1);
   expect(storedSession()).toBe(2);
+});
+
+test('closing a window leaves the stored link of another tab', async () => {
+  const a = await open(), b = await open();
+  await a.sdk.connect();
+  const { onDismiss } = modal!;
+  await b.sdk.connect();
+  onDismiss();
+  tickets[1] = 'approved';
+  expect((await open()).session).toBe(2);
 });
 
 test.each(logouts)('closing a window after %s ends only its link', async (_, logout) => {
