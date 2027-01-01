@@ -447,12 +447,15 @@ class LoopSDK {
 	}
 
 	private handleWebSocketMessage(ticketId: string, event: MessageEvent) {
+		const isWaiting = !!this.links?.has(ticketId);
 		// A second socket of a link that ended can still be open.
-		const isReplaced = ticketId !== this.session?.ticketId;
-		if (isReplaced && !this.links?.has(ticketId)) return;
+		if (!isWaiting && ticketId !== this.session?.ticketId) return;
 
 		const message = JSON.parse(event.data);
-		if (isReplaced && message.type !== MessageType.HANDSHAKE_ACCEPT && message.type !== MessageType.HANDSHAKE_REJECT) return;
+		const isYes = message.type === MessageType.HANDSHAKE_ACCEPT;
+		const isNo = message.type === MessageType.HANDSHAKE_REJECT || message.payload?.status === "rejected";
+		// A link that waits takes only its answer, and a session has had its own.
+		if (isWaiting ? !isYes && !isNo : isYes) return;
 
 		const errCode = extractErrorCode(message);
 
@@ -534,7 +537,7 @@ class LoopSDK {
 	// The user can approve a link that isn't the one on screen any more.
 	private useLink(ticketId: string) {
 		const link = this.links?.take(ticketId);
-		if (link?.ws) {
+		if (link) {
 			this.session!.ticketId = ticketId;
 			this.session!.ticketAuthToken = link.authToken;
 			this.connection!.useWebSocket(link.ws, ticketId, link.authToken, link.onMessage);

@@ -30,8 +30,8 @@ export interface ConnectModalHandle {
 	close: () => void;
 	/** Puts a new link into the open modal. */
 	show: (urls: string[]) => void;
-	/** Takes the link out of the open modal until there is a new one. */
-	expire: (reason: NoLinkReason) => void;
+	/** Takes the link out of the open modal until it works again or there is a new one. */
+	expire: (reason: NoLinkReason | null) => void;
 	isInPage: () => boolean;
 }
 

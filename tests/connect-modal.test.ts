@@ -40,6 +40,7 @@ test('connecting again right after closing the modal opens a socket for the new 
   globalThis.WebSocket = Object.assign(
     class {
       readyState = 0;
+      onopen?: () => void;
       onclose?: () => void;
       constructor(public url: string) { sockets.push(this); }
       close() { this.readyState = 2; } // like a real socket, onclose fires later
@@ -53,10 +54,13 @@ test('connecting again right after closing the modal opens a socket for the new 
     sdk.showQrCode(['https://wallet.test/connect']);
     modal!.onDismiss();
     expect(connection.connectInProgress()).toBe(false);
+    connection.openWebSocket('link', 'auth', () => {});
+    sockets[1].onopen!();
+    expect(connection.connectInProgress()).toBe(false);
     connection.connectWebSocket('new-ticket', 'auth', () => {});
-    expect(sockets[1].url).toContain('new-ticket');
+    expect(sockets[2].url).toContain('new-ticket');
     sockets[0].onclose!(); // the old socket closing late must not drop the new one
-    expect(connection.ws).toBe(sockets[1]);
+    expect(connection.ws).toBe(sockets[2]);
   } finally {
     globalThis.WebSocket = RealWebSocket;
     sdk.connection = null;
@@ -74,9 +78,9 @@ test('connecting again while the first link waits listens to the new link', asyn
   Object.assign(connection, {
     getTicket: async () => ({ ticket_id: `ticket-${++tickets}`, auth_token: 'auth' }),
     disconnect: async (ticketId: string) => { withdrawn.push(ticketId); },
-    attachWebSocket: (ticketId: string) => {
+    openWebSocket: (ticketId: string) => {
       listened.push(ticketId);
-      connection.ws = { close: () => { closed.push(ticketId); } };
+      return { readyState: 1, close: () => { closed.push(ticketId); } };
     },
   });
   const site = new (loop.constructor as any)();

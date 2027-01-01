@@ -19,6 +19,7 @@ type SDK = typeof loop;
 
 const PARTY = { partyId: 'alice::1220', publicKey: 'key' };
 const sessionOf = (n: number) => JSON.stringify({ ...PARTY, sessionId: 's', ticketId: `ticket-${n}`, ticketAuthToken: `token-${n}`, authToken: `token-${n}` });
+const LATE = 11;
 const MINUTE = 60;
 const HOUR = 60 * MINUTE;
 
@@ -26,11 +27,15 @@ const page = globalThis as any;
 const names = ['clearInterval', 'document', 'fetch', 'localStorage', 'setInterval', 'WebSocket', 'window'];
 const originals = Object.fromEntries(names.map(name => [name, page[name]]));
 
-type Ticket = { n: number; status: 'pending' | 'approved' | 'rejected' | 'withdrawn'; expires: number; host: string };
+type Ticket = { n: number; status: 'pending' | 'approved' | 'rejected' | 'withdrawn'; expires: number; host: string; keepsApproval?: boolean; approval?: object };
 type Waiting = { answer: () => void; fail: () => void };
 let backend: { life: number; isOld: boolean; knowsUser: boolean; answers: 'at once' | 'never' | 'later' | 'empty'; waiting: Waiting[]; asked: number };
 let tickets: Ticket[];
 let sockets: FakeSocket[];
+/** For new sockets. */
+let network: 'works' | 'fails' | 'hangs';
+/** What a page that sleeps hasn't heard yet. */
+let unheard: (() => void)[] | null;
 let timers: { run: () => void }[];
 let now: number;
 let stored: string | null;
@@ -42,7 +47,9 @@ let sdk: SDK;
 class FakeSocket {
   static CONNECTING = 0;
   static OPEN = 1;
-  readyState = 1;
+  readyState = 0;
+  /** The page knows nothing of it. */
+  isCut = false;
   sent: any[] = [];
   n: number;
   onopen!: () => void;
@@ -52,13 +59,29 @@ class FakeSocket {
     this.n = Number(url.split('-').at(-1));
     expect(protocols).toContain(`loop-ticket-auth.token-${this.n}`);
     sockets.push(this);
-    queueMicrotask(() => this.onopen());
+    queueMicrotask(() => this.connect());
+  }
+  connect() {
+    if (network === 'hangs' || this.readyState !== 0) return;
+    const ticket = tickets[this.n - 1];
+    if (network === 'fails' || (ticket && ticket.status !== 'approved' && !isLive(this.n))) return this.drop();
+    // Only one socket waits for the answer to a link.
+    if (ticket?.status === 'pending') sockets.filter(other => other.n === this.n && hears(other)).forEach(other => other.drop());
+    this.readyState = 1;
+    this.onopen();
+    if (ticket?.approval && now < ticket.expires) this.receive(ticket.approval);
   }
   send(raw: string) { this.sent.push(JSON.parse(raw)); }
   close() { this.readyState = 3; }
   drop() { this.close(); this.onclose({}); }
-  receive(message: object) { if (this.readyState === 1) this.onmessage({ data: JSON.stringify(message) }); }
+  receive(message: object) {
+    if (!hears(this)) return;
+    const hear = () => { if (this.readyState === 1) this.onmessage({ data: JSON.stringify(message) }); };
+    if (unheard) unheard.push(hear);
+    else hear();
+  }
 }
+const hears = ({ readyState, isCut }: FakeSocket) => readyState === 1 && !isCut;
 
 const settle = async () => { for (let i = 0; i < 20; i++) await null; };
 
@@ -71,25 +94,44 @@ async function pass(seconds: number, check = () => {}) {
   }
 }
 
+/** Nothing runs in the page, and when it wakes up its timers come first. */
+async function sleep(seconds: number, meanwhile = () => {}) {
+  unheard = [];
+  setSystemTime(now += seconds * 500);
+  meanwhile();
+  setSystemTime(now += seconds * 500);
+  const late = unheard;
+  unheard = null;
+  for (const timer of [...timers]) timer.run();
+  for (const hear of late) hear();
+  await settle();
+}
+
 const isLive = (n: number) => {
   const ticket = tickets[n - 1]!;
   return ticket.status === 'pending' && now < ticket.expires;
 };
-const listening = () => sockets.filter(({ readyState }) => readyState === 1).map(({ n }) => n);
+const listening = () => sockets.filter(hears).map(({ n }) => n);
 
-/** Like the backend, which needs the site to listen. */
+/** The backend from before needs the site to listen, the one after it keeps an approval for it. */
 function answer(n: number, type: 'handshake_accept' | 'handshake_reject') {
-  if (!isLive(n) || !listening().includes(n)) return 404;
-  tickets[n - 1]!.status = type === 'handshake_accept' ? 'approved' : 'rejected';
-  sockets.findLast(socket => socket.n === n)!.receive({ type, payload: PARTY });
-  return 200;
+  if (!isLive(n)) return 404;
+  const ticket = tickets[n - 1]!;
+  const message = { type, payload: PARTY };
+  const isKept = ticket.keepsApproval && type === 'handshake_accept';
+  const isHeard = listening().includes(n);
+  ticket.status = type === 'handshake_reject' ? 'rejected' : isHeard || isKept ? 'approved' : 'withdrawn';
+  if (isKept) ticket.approval = message;
+  sockets.findLast(socket => socket.n === n && hears(socket))?.receive(message);
+  return isHeard || isKept ? 200 : 404;
 }
 const approve = (n: number) => answer(n, 'handshake_accept');
 
 function request(url: string, options: RequestInit) {
   const { host, pathname } = new URL(url);
   if (pathname.endsWith('/pair/tickets')) {
-    const n = tickets.push({ n: tickets.length + 1, status: 'pending', expires: now + backend.life * 1_000, host });
+    const keepsApproval = !backend.isOld && JSON.parse(options.body as string).reconnects === true;
+    const n = tickets.push({ n: tickets.length + 1, status: 'pending', expires: now + backend.life * 1_000, host, keepsApproval });
     return Response.json({ ticket_id: `ticket-${n}`, auth_token: `token-${n}`, ...(backend.isOld ? {} : { expires_in: backend.life }) });
   }
   if (pathname.endsWith('/pair/account')) {
@@ -108,6 +150,8 @@ beforeEach(() => {
   backend = { life: 120, isOld: false, knowsUser: false, answers: 'at once', waiting: [], asked: 0 };
   tickets = [];
   sockets = [];
+  network = 'works';
+  unheard = null;
   timers = [];
   stored = null;
   accepted = [];
@@ -208,8 +252,8 @@ test.each(backends)('someone who scanned the last code can still approve, with %
   sockets[0]!.drop();
   expect(await sign()).toEqual({ n: 1, signature: 'signature' });
   expect(sockets.at(-1)!.n).toBe(1);
-  expect(approve(2)).toBe(404);
   expect(tickets[1]!.status).toBe(isOld ? 'pending' : 'withdrawn');
+  expect(approve(2)).toBe(404);
   await pass(HOUR);
   expect(tickets).toHaveLength(2);
   sdk.logout();
@@ -340,18 +384,245 @@ test('a press on the button waits for the answer, but not for ever', async () =>
   expect(backend.asked).toBe(asked + 10);
 });
 
-test('a code that nobody listens to any more is replaced', async () => {
+test.each(backends)('a code whose socket drops stays and can be approved, with %s', async (_, isOld) => {
+  backend.isOld = isOld;
+  await sdk.connect();
+  for (const isHidden of [false, true]) {
+    page.document.hidden = isHidden;
+    await pass(5);
+    sockets.at(-1)!.drop();
+    await pass(1, () => { expect(shown()).toBe(1); });
+    expect(listening()).toEqual([1]);
+  }
+  expect(approve(1)).toBe(200);
+  expect(accepted).toHaveLength(1);
+  expect(tickets).toHaveLength(1);
+  expect(await sign()).toEqual({ n: 1, signature: 'signature' });
+});
+
+test.each(backends)('only a code whose socket cannot open again is replaced, with %s', async (_, isOld) => {
+  backend.isOld = isOld;
   await sdk.connect();
   await pass(20);
+  network = 'fails';
   sockets[0]!.drop();
   await pass(1);
+  expect(shown()).toBe(1);
+  expect(tickets).toHaveLength(1);
+  await pass(1);
   expect(shown()).toBe(2);
-  sockets[1]!.drop();
   await pass(1);
   expect(modal!.noLink).toBe('expired');
+  network = 'works';
+  await pass(3);
+  expect(shown()).toBe(2);
+  expect(listening().sort()).toEqual([1, 2]);
+  expect(tickets).toHaveLength(2);
+  expect(approve(1)).toBe(200);
+  expect(accepted).toHaveLength(1);
+});
+
+test('an approval that comes while the connection is gone counts', async () => {
+  await sdk.connect();
+  await pass(20);
+  network = 'fails';
+  backend.answers = 'never';
+  sockets[0]!.drop();
+  await pass(65);
+  expect(modal!.noLink).toBe('failed');
+  expect(approve(1)).toBe(200);
+  network = 'works';
+  await pass(10);
+  expect(accepted).toHaveLength(1);
+  expect(modal).toBeNull();
+  expect(JSON.parse(stored!)).toMatchObject({ ...PARTY, ticketId: 'ticket-1', authToken: 'token-1' });
+  expect(tickets).toHaveLength(1);
+});
+
+test('the window shows its code again when the connection is back', async () => {
+  await sdk.connect();
+  await pass(20);
+  network = 'fails';
+  backend.answers = 'never';
+  sockets[0]!.drop();
+  await pass(5);
+  expect(modal!.noLink).toBe('failed');
+  network = 'works';
+  await pass(10);
+  expect(shown()).toBe(1);
+  expect(tickets).toHaveLength(1);
+});
+
+test.each([
+  ['its connection is cut', () => { sockets[0]!.isCut = true; }, false],
+  ['its connection is cut and nobody has noticed', () => { sockets[0]!.receive = () => {}; }, false],
+  ['its connection holds', () => {}, true],
+])('a page that sleeps during the approval is connected when it wakes up, also when %s', async (_, step, isOldToo) => {
+  for (const isOld of isOldToo ? [false, true] : [false]) {
+    backend.isOld = isOld;
+    tickets = [];
+    sockets = [];
+    accepted = [];
+    await sdk.connect();
+    await pass(10);
+    page.document.hidden = true;
+    await sleep(60, () => {
+      step();
+      expect(approve(1)).toBe(200);
+    });
+    page.document.hidden = false;
+    await pass(5);
+    expect(accepted).toHaveLength(1);
+    expect(rejected).toBe(0);
+    expect(modal).toBeNull();
+    expect(JSON.parse(stored!)).toMatchObject({ ...PARTY, ticketId: 'ticket-1', authToken: 'token-1' });
+    expect(await sign()).toEqual({ n: 1, signature: 'signature' });
+    expect(listening()).toEqual([1]);
+    sdk.logout();
+  }
+});
+
+test('a page that wakes up listens to each of its codes that still lives', async () => {
+  await sdk.connect();
+  await pass(70);
+  expect(listening()).toEqual([1, 2]);
+  sockets.forEach(socket => { socket.isCut = true; });
+  await sleep(30);
+  await pass(1);
+  expect(listening().sort()).toEqual([1, 2]);
+  expect(sockets.filter(({ readyState }) => readyState === 1)).toHaveLength(2);
+  expect(approve(1)).toBe(200);
+  expect(accepted).toHaveLength(1);
+});
+
+test('a yes to the last code counts when the page sleeps until after its end', async () => {
+  await sdk.connect();
+  await pass(70);
+  await sleep(90, () => { expect(approve(1)).toBe(200); });
+  expect(accepted).toHaveLength(1);
+});
+
+test('a page that falls asleep right after its code came keeps that code', async () => {
+  await sdk.connect();
+  await sleep(30, () => { sockets[0]!.drop(); });
+  expect(shown()).toBe(1);
+  await pass(5);
+  expect(listening()).toEqual([1]);
+  expect(tickets).toHaveLength(1);
+});
+
+test.each(['fails', 'hangs'] as const)('a page whose next socket %s when it wakes up goes on with the one it has', async (state) => {
+  await sdk.connect();
+  network = state;
+  await sleep(30);
+  expect(approve(1)).toBe(200);
+  expect(accepted).toHaveLength(1);
+  expect(await sign()).toEqual({ n: 1, signature: 'signature' });
+  expect(sockets.filter(({ readyState }) => readyState < 2)).toHaveLength(1);
+});
+
+test('only a timer that is more than five seconds late means a sleep', async () => {
+  await sdk.connect();
+  await sleep(5);
+  expect(sockets).toHaveLength(1);
+  await sleep(6);
+  expect(sockets).toHaveLength(2);
+});
+
+test('the sockets from before a sleep end with their link', async () => {
+  await sdk.connect();
+  await pass(70);
+  network = 'fails';
+  await sleep(10);
+  expect(listening()).toEqual([1, 2]);
+  await pass(120 + LATE - 80);
+  expect(listening()).not.toContain(1);
+  expect(listening()).toContain(2);
+});
+
+test('logout() also closes the sockets from before a sleep', async () => {
+  await sdk.connect();
+  network = 'fails';
+  await sleep(30);
+  expect(listening()).toEqual([1]);
+  sdk.logout();
+  expect(listening()).toBeEmpty();
+});
+
+test('a page that wakes up before its network tries again', async () => {
+  await sdk.connect();
+  network = 'fails';
+  backend.answers = 'never';
+  await sleep(30, () => {
+    sockets[0]!.isCut = true;
+    expect(approve(1)).toBe(200);
+  });
+  await pass(2);
+  network = 'works';
+  await pass(3);
+  expect(accepted).toHaveLength(1);
+});
+
+test.each(backends)('a page that wakes up too late has a new code, with %s', async (_, isOld) => {
+  backend.isOld = isOld;
+  await sdk.connect();
+  await sleep(HOUR, () => { expect(approve(1)).toBe(404); });
+  expect(shown()).toBe(2);
+  expect(accepted).toBeEmpty();
+  await pass(LATE);
+  expect(listening()).toEqual([2]);
+  expect(sockets.filter(({ n }) => n === 1)).toHaveLength(1);
+});
+
+test('a socket that hangs gives way to another, which gets more time', async () => {
+  const opening = () => sockets.filter(({ readyState }) => readyState === 0).map(({ n }) => n);
+  network = 'hangs';
+  await sdk.connect();
   await pass(9);
-  expect(shown()).toBe(3);
-  expect(approve(3)).toBe(200);
+  expect(sockets).toHaveLength(1);
+  expect(shown()).toBe(1);
+  await pass(1);
+  expect(sockets.map(({ n }) => n)).toEqual([1, 1, 2]);
+  expect(opening()).toEqual([1, 2]);
+  backend.answers = 'never';
+  await pass(10);
+  expect(sockets.map(({ n }) => n)).toEqual([1, 1, 2, 2]);
+  await pass(19);
+  expect(sockets).toHaveLength(4);
+  network = 'works';
+  sockets.forEach(socket => socket.connect());
+  await pass(1);
+  expect(listening()).toEqual([1, 2]);
+  expect(shown()).toBe(2);
+});
+
+test('a page whose sockets are all refused gives up after a while', async () => {
+  network = 'fails';
+  await sdk.connect();
+  await pass(HOUR);
+  expect(tickets).toHaveLength(11);
+  expect(sockets.length).toBeLessThan(60);
+  expect(modal!.noLink).toBe('expired');
+});
+
+test('a session that hears its approval again leaves what another tab stored', async () => {
+  await sdk.connect();
+  expect(approve(1)).toBe(200);
+  stored = sessionOf(9);
+  sockets[0]!.receive({ type: 'handshake_accept', payload: PARTY });
+  expect(accepted).toHaveLength(1);
+  expect(stored).toBe(sessionOf(9));
+});
+
+test('only the answer ends a link that waits', async () => {
+  await sdk.connect();
+  sockets[0]!.receive({ type: 'ticket_revoked', payload: { status: 'expired' } });
+  sockets[0]!.receive({ type: 'ticket_revoked', payload: { status: 'revoked' } });
+  expect(rejected).toBe(0);
+  expect(shown()).toBe(1);
+  sockets[0]!.receive({ type: 'ticket_revoked', payload: { status: 'rejected' } });
+  expect(rejected).toBe(1);
+  expect(modal).toBeNull();
 });
 
 test('a page that cannot open a socket asks for no more links', async () => {
@@ -417,7 +688,10 @@ test('a CIP-103 disconnect ends the link without a connection too', async () => 
   backend.answers = 'never';
   await sdk.getCip103Provider().request({ method: 'disconnect' });
   expect(modal).toBeNull();
-  expect(approve(1)).toBe(404);
+  expect(listening()).toBeEmpty();
+  approve(1);
+  await pass(MINUTE);
+  expect(accepted).toBeEmpty();
 });
 
 test('a CIP-103 connect that times out ends its link and closes the window', async () => {
