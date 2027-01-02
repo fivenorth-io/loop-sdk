@@ -136,6 +136,8 @@ Automatically connect to the wallet and sign user in if an previous sessionis st
 
 If the backend gives no answer within ten seconds, or there is no network, it rejects and keeps the session. The next `autoConnect()` or `connect()` checks it again.
 
+It also connects a user who approved the link while the page was away.
+
 ---
 
 ### `loop.logout()`
@@ -425,7 +427,8 @@ type ActiveContract = {
     ```
     wss://.../api/v1/.connect/pair/ws/:ticketId
     ```
-5. Requests the next ticket before this one expires, and listens to both until it does
+5. Opens the websocket again when it drops or the page was asleep, as long as the ticket can be approved
+6. Requests the next ticket before this one expires, and listens to both until it does
 
 ### 3. Approval / Rejection
 

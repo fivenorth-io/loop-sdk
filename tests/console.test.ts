@@ -146,11 +146,11 @@ test('the console shows how a refused and a revoked connect end', async () => {
   await newLoop().connect();
   socket.receive({ type: 'handshake_reject', payload: { email: EMAIL } });
   await newLoop().connect();
-  socket.receive({ type: 'ticket_revoked', payload: { ticket_id: TICKET, status: 'revoked', email: EMAIL } });
+  socket.receive({ type: 'ticket_revoked', payload: { ticket_id: TICKET, status: 'rejected', email: EMAIL } });
   expectPrinted(
     '[LoopSDK] WS message received: handshake_reject',
     '[LoopSDK] Entering HANDSHAKE_REJECT flow',
-    '[LoopSDK] WS message received: ticket_revoked revoked',
+    '[LoopSDK] WS message received: ticket_revoked rejected',
     '[LoopSDK] Entering TICKET_REVOKED flow',
   );
 });

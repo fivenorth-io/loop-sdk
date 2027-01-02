@@ -5,6 +5,10 @@ import { describeError } from "./log";
 const DEFAULT_LIFE_MS = 120_000;
 const MAX_RENEWALS = 10;
 const RETRY_MS = 10_000;
+/** The first tries to open a socket again come sooner. */
+const REOPEN_MS = 3_000;
+/** The timer runs every second unless the page sleeps. */
+const SLEEP_MS = 5_000;
 /** An approval from the last second arrives a little later. */
 const LATE_ANSWER_MS = 10_000;
 
@@ -18,15 +22,20 @@ export interface ConnectLink {
 	since: number;
 	life: number;
 	onMessage: (event: MessageEvent) => void;
-	/** Only of a link that was replaced. The connection holds the socket of the newest one. */
-	ws: WebSocket | null;
+	ws: WebSocket;
+	/** The ones from before can still bring the answer until the new one is open. */
+	older: WebSocket[];
+	/** How many sockets in a row haven't opened yet. */
+	tries: number;
+	triedAt: number;
 }
 
 export interface ConnectLinksOptions {
 	getTicket: () => Promise<ConnectTicket>;
 	onMessage: (ticketId: string, event: MessageEvent) => void;
 	onRenew: (link: ConnectLink) => void;
-	onNoLink: (reason: NoLinkReason) => void;
+	/** Without a reason the newest link works. */
+	onNoLink: (reason: NoLinkReason | null) => void;
 	/** Whether anyone could scan the next link. */
 	isSeen: () => boolean;
 }
@@ -37,6 +46,7 @@ export class ConnectLinks {
 	private links: ConnectLink[] = [];
 	private renewals = 0;
 	private lastTry = Date.now();
+	private lastCheck = Date.now();
 	private request: "waiting" | "failed" | null = null;
 	private timer = setInterval(() => this.check(), 1_000);
 
@@ -46,18 +56,18 @@ export class ConnectLinks {
 	) {}
 
 	add({ ticket_id: ticketId, auth_token: authToken, expires_in: expiresIn }: ConnectTicket, since: number): ConnectLink {
-		const [replaced] = this.links;
-		if (replaced) replaced.ws = this.connection.takeWebSocket();
-
+		const onMessage = (event: MessageEvent) => this.options.onMessage(ticketId, event);
 		const link: ConnectLink = {
 			ticketId,
 			authToken,
 			since,
 			life: expiresIn && expiresIn > 0 ? expiresIn * 1_000 : DEFAULT_LIFE_MS,
-			onMessage: (event) => this.options.onMessage(ticketId, event),
-			ws: null,
+			onMessage,
+			ws: this.connection.openWebSocket(ticketId, authToken, onMessage),
+			older: [],
+			tries: 1,
+			triedAt: Date.now(),
 		};
-		this.connection.connectWebSocket(ticketId, authToken, link.onMessage);
 		this.links.unshift(link);
 		this.request = null;
 		return link;
@@ -67,19 +77,23 @@ export class ConnectLinks {
 		return this.links.some((link) => link.ticketId === ticketId);
 	}
 
-	/** Hands out a link, so end() doesn't withdraw it. */
+	/** Hands out a link with one socket, so end() doesn't withdraw it. */
 	take(ticketId: string): ConnectLink | undefined {
 		const taken = this.links.find((link) => link.ticketId === ticketId);
 		this.links = this.links.filter((link) => link !== taken);
+		if (!taken) return;
+		const sockets = [taken.ws, ...taken.older];
+		taken.ws = sockets.find(isOpen) ?? taken.ws;
+		sockets.forEach((ws) => ws !== taken.ws && ws.close());
 		return taken;
 	}
 
-	/** Nobody can approve a link after this. The socket of the newest one is the connection's to close. */
+	/** Nobody can approve a link after this. */
 	end() {
 		clearInterval(this.timer);
-		for (const { ws, ticketId, authToken } of this.links) {
-			ws?.close();
-			void this.connection.withdrawTicket(ticketId, authToken);
+		for (const link of this.links) {
+			closeSockets(link);
+			void this.connection.withdrawTicket(link.ticketId, link.authToken);
 		}
 		this.links = [];
 	}
@@ -96,21 +110,49 @@ export class ConnectLinks {
 		if (!newest) return this.end();
 
 		const now = Date.now();
+		const hasSlept = now - this.lastCheck > SLEEP_MS;
+		this.lastCheck = now;
 		this.links = this.links.filter((link) => {
-			if (link === newest || now < link.since + link.life + LATE_ANSWER_MS) return true;
-			link.ws?.close();
+			const isOver = now >= link.since + link.life;
+			// Without a connection it is enough that the newest one tries.
+			if (!isOver && (link === newest || hasSlept || isOpen(newest.ws))) this.keepOpen(link, hasSlept);
+			// What came during a sleep is heard after this.
+			if (link === newest || hasSlept || now < link.since + link.life + LATE_ANSWER_MS) return true;
+			closeSockets(link);
 			return false;
 		});
 
 		const age = now - newest.since;
-		const isDead = age >= newest.life || !this.connection.ws;
+		const isLost = !isOpen(newest.ws) && (newest.tries > 1 || isClosed(newest.ws));
+		const isDead = age >= newest.life || isLost;
 		if (now - this.lastTry >= RETRY_MS) {
 			// A request can hang.
 			if (this.request === "waiting") this.request = "failed";
 			const isDue = isDead || age >= newest.life / 2;
 			if (isDue && this.renewals < MAX_RENEWALS && this.options.isSeen()) void this.renew();
 		}
-		if (isDead) this.options.onNoLink(this.request ?? "expired");
+		this.options.onNoLink(isDead ? (this.request ?? "expired") : null);
+	}
+
+	/** Opens the socket of a link again when it is lost. One that was lost during a sleep still looks open. */
+	private keepOpen(link: ConnectLink, hasSlept: boolean) {
+		const { ws } = link;
+		if (isOpen(ws) || hasSlept) link.tries = 0;
+		if (isOpen(ws) && !hasSlept) {
+			link.older.splice(0).forEach((older) => older.close());
+			return;
+		}
+
+		// A socket can hang while it opens, or only need long.
+		const wait = isClosed(ws) ? Math.min(link.tries * REOPEN_MS, RETRY_MS) : link.tries * RETRY_MS;
+		if (Date.now() - link.triedAt < wait) return;
+
+		if (isOpen(ws)) link.older.unshift(ws);
+		// The browser opens one at a time.
+		else ws.close();
+		link.ws = this.connection.openWebSocket(link.ticketId, link.authToken, link.onMessage);
+		link.tries++;
+		link.triedAt = Date.now();
 	}
 
 	private async renew() {
@@ -137,4 +179,16 @@ export class ConnectLinks {
 		}
 		this.options.onRenew(this.add(ticket, since));
 	}
+}
+
+function isOpen(ws: WebSocket): boolean {
+	return ws.readyState === WebSocket.OPEN;
+}
+
+function isClosed(ws: WebSocket): boolean {
+	return ws.readyState > WebSocket.OPEN;
+}
+
+function closeSockets({ ws, older }: ConnectLink) {
+	for (const socket of [ws, ...older]) socket.close();
 }
